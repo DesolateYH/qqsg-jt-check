@@ -383,7 +383,8 @@ func runAutomation() {
 		longImg = finalImg
 	}
 
-	outFile, err := os.Create("legion_long.png")
+	outputFileName := time.Now().Format("20060102") + ".png"
+	outFile, err := os.Create(outputFileName)
 	if err != nil {
 		log.Printf("Error creating image file: %v", err)
 		return
@@ -395,7 +396,7 @@ func runAutomation() {
 		return
 	}
 
-	fmt.Println("Saved long screenshot to legion_long.png")
+	fmt.Printf("Saved long screenshot to %s\n", outputFileName)
 
 	// Perform OCR on the left part of the stitched image
 	performOCR(longImg, col1Width)
