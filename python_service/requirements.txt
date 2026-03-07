@@ -1,0 +1,7 @@
+paddlepaddle
+paddleocr
+fastapi
+uvicorn
+python-multipart
+numpy
+opencv-python
