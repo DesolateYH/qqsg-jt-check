@@ -1,0 +1,12 @@
+{
+  "name": "qqsg-jt-check-e2e",
+  "private": true,
+  "version": "1.0.0",
+  "scripts": {
+    "e2e": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.55.0"
+  }
+}
+

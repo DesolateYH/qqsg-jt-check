@@ -1,0 +1,464 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>截图 OCR 管理系统</title>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 0; background: linear-gradient(180deg, #eef3ff 0%, #f7f9fc 240px, #f4f6f8 100%); color: #222; }
+    .wrap { max-width: 1280px; margin: 20px auto; padding: 0 16px; }
+    .card { background: #fff; border-radius: 10px; padding: 16px; margin-bottom: 12px; box-shadow: 0 2px 8px rgba(0,0,0,.08); border: 1px solid #edf0f5; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    button { border: 0; background: #2f6fed; color: #fff; padding: 8px 12px; border-radius: 6px; cursor: pointer; }
+    button.secondary { background: #666; }
+    button.danger { background: #d14343; }
+    input, select { padding: 8px; border: 1px solid #ccc; border-radius: 6px; }
+    table { width: 100%; border-collapse: collapse; background: #fff; }
+    th, td { border-bottom: 1px solid #eee; padding: 11px 8px; text-align: left; }
+    th { background: #fafafa; font-weight: 600; color: #555; cursor: pointer; user-select: none; position: sticky; top: 0; z-index: 1; }
+    th:hover { background: #eee; }
+    tr:hover { background-color: #f8f9fa; }
+    .muted { color: #666; font-size: 12px; }
+    .preview { max-width: 360px; border: 1px solid #ddd; border-radius: 6px; }
+    .logbox { background: #0e1116; color: #d7dde7; border-radius: 6px; padding: 10px; min-height: 160px; max-height: 260px; overflow: auto; font-size: 12px; white-space: pre-wrap; font-family: Consolas, monospace; }
+    .name-btn { background: transparent; color: #2f6fed; padding: 0; border: 0; font-size: 14px; text-decoration: underline; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 12px; font-size: 12px; font-weight: 600; }
+    .badge.same { background: #fff0f0; color: #c62828; }
+    .badge.diff { background: #eef7ff; color: #1565c0; }
+    .badge.first { background: #f1f3f5; color: #555; }
+    .modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: none; align-items: center; justify-content: center; z-index: 1000; }
+    .modal-overlay.open { display: flex; }
+    .modal { width: min(900px, 92vw); max-height: 82vh; overflow: auto; background: #fff; border-radius: 10px; padding: 18px; }
+    .modal-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+    .modal-title { margin: 0; }
+    .small { font-size: 12px; color: #666; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card"><h2 style="margin:0;">截图 OCR 管理系统</h2></div>
+    <div class="card">
+      <div class="row">
+        <button id="btnCapture">截图并识别</button>
+        <button id="btnOnlyShot" class="secondary">仅截图预览</button>
+        <span id="status" class="muted">就绪</span>
+      </div>
+      <div style="margin-top:10px;">
+        <img id="preview" class="preview" alt="截图预览" />
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="row" style="justify-content:space-between;">
+        <strong>系统日志</strong>
+        <button id="btnRefreshLogs" class="secondary">刷新日志</button>
+      </div>
+      <div id="logBox" class="logbox" style="margin-top:10px;">加载中...</div>
+    </div>
+
+    <div class="card">
+      <div class="row">
+        <input id="nameFilter" placeholder="搜索角色名" />
+        <select id="fuzzy">
+          <option value="false">精确匹配</option>
+          <option value="true">模糊匹配</option>
+        </select>
+        <input id="unchangedDays" type="number" value="" min="0" placeholder="N天未变化" style="width:120px;" />
+        <button id="btnFilter">查询</button>
+        <span id="totalInfo" class="muted"></span>
+      </div>
+      <div class="row" style="margin-top:10px;">
+        <button id="btnManualAdd" class="secondary">手动加人</button>
+        <button id="btnResetAll" class="danger">一键清零</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <table>
+        <thead>
+          <tr>
+            <th onclick="toggleSort('name')">角色名 <span id="sort_name"></span></th>
+            <th onclick="toggleSort('current_batch')">当前批次次数 <span id="sort_current_batch"></span></th>
+            <th onclick="toggleSort('previous_batch')">上一批次次数 <span id="sort_previous_batch"></span></th>
+            <th onclick="toggleSort('no_change')">变化状态 <span id="sort_no_change"></span></th>
+            <th onclick="toggleSort('last_updated')">最近统计时间 <span id="sort_last_updated"></span></th>
+            <th onclick="toggleSort('batch_total')">批次数量 <span id="sort_batch_total"></span></th>
+          </tr>
+        </thead>
+        <tbody id="tbody"></tbody>
+      </table>
+    </div>
+
+  </div>
+
+  <div id="detailModal" class="modal-overlay">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 class="modal-title" id="detailTitle">详情</h3>
+        <button id="btnCloseDetail" class="secondary">关闭</button>
+      </div>
+      <div class="small" id="detailMeta"></div>
+      <table style="margin-top:10px;">
+        <thead>
+          <tr>
+            <th>当前批次福利次数</th>
+            <th>统计批次</th>
+            <th>统计时间</th>
+            <th>截图路径</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody id="detailBody"></tbody>
+      </table>
+    </div>
+  </div>
+
+  <div id="editModal" class="modal-overlay">
+    <div class="modal" style="width:min(460px,92vw);">
+      <div class="modal-head">
+        <h3 class="modal-title">编辑批次记录</h3>
+        <button id="btnCloseEdit" class="secondary">关闭</button>
+      </div>
+      <input type="hidden" id="editId" />
+      <div class="row" style="margin-bottom:10px;">
+        <label style="width:100%;">角色名</label>
+        <input id="editName" style="width:100%;" />
+      </div>
+      <div class="row" style="margin-bottom:10px;">
+        <label style="width:100%;">当前批次福利次数</label>
+        <input id="editOCRText" style="width:100%;" />
+      </div>
+      <div class="row" style="margin-bottom:10px;">
+        <label style="width:100%;">统计批次</label>
+        <input id="editCount" type="number" min="0" style="width:100%;" />
+      </div>
+      <div class="row" style="justify-content:flex-end;">
+        <button id="btnSaveEdit">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="addModal" class="modal-overlay">
+    <div class="modal" style="width:min(460px,92vw);">
+      <div class="modal-head">
+        <h3 class="modal-title">手动新增人员</h3>
+        <button id="btnCloseAdd" class="secondary">关闭</button>
+      </div>
+      <div class="row" style="margin-bottom:10px;">
+        <label style="width:100%;">角色名</label>
+        <input id="addName" style="width:100%;" />
+      </div>
+      <div class="row" style="margin-bottom:10px;">
+        <label style="width:100%;">当前批次福利次数</label>
+        <input id="addOCRText" style="width:100%;" />
+      </div>
+      <div class="row" style="justify-content:flex-end;">
+        <button id="btnSubmitAdd">新增</button>
+      </div>
+    </div>
+  </div>
+
+<script>
+const state = { total: 0, sortBy: 'last_updated', order: 'desc' };
+const tbody = document.getElementById('tbody');
+const statusEl = document.getElementById('status');
+const previewEl = document.getElementById('preview');
+const logBox = document.getElementById('logBox');
+const detailModal = document.getElementById('detailModal');
+const detailBody = document.getElementById('detailBody');
+const editModal = document.getElementById('editModal');
+const addModal = document.getElementById('addModal');
+let logTimer = null;
+let firstLogLoad = true;
+let currentDetailEncoded = '';
+let currentDetailDisplayName = '';
+
+function setStatus(text) { statusEl.textContent = text; }
+
+function formatDate(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  const z = n => n < 10 ? '0' + n : n;
+  return `${d.getFullYear()}-${z(d.getMonth()+1)}-${z(d.getDate())} ${z(d.getHours())}:${z(d.getMinutes())}:${z(d.getSeconds())}`;
+}
+
+async function apiJSON(url, options={}) {
+  const res = await fetch(url, { headers: { 'Content-Type': 'application/json' }, ...options });
+  return await res.json();
+}
+
+function updateSortIcons() {
+  ['name','current_batch','previous_batch','no_change','last_updated','batch_total'].forEach(field => {
+    const el = document.getElementById('sort_' + field);
+    if (!el) return;
+    el.textContent = state.sortBy === field ? (state.order === 'asc' ? '↑' : '↓') : '';
+  });
+}
+
+function toggleSort(field) {
+  if (state.sortBy === field) {
+    state.order = state.order === 'asc' ? 'desc' : 'asc';
+  } else {
+    state.sortBy = field;
+    state.order = 'desc';
+  }
+  loadPeople();
+}
+
+function renderStatus(row) {
+  if (!row.previous_batch) return '<span class="badge first">首次统计</span>';
+  if (row.no_change) return '<span class="badge same">未变化</span>';
+  return '<span class="badge diff">有变化</span>';
+}
+
+async function loadPeople() {
+  const name = encodeURIComponent(document.getElementById('nameFilter').value.trim());
+  const fuzzy = document.getElementById('fuzzy').value;
+  const unchangedDaysRaw = document.getElementById('unchangedDays').value.trim();
+  const unchangedDays = Number(unchangedDaysRaw);
+  let q = `?name=${name}&fuzzy=${fuzzy}&sort_by=${state.sortBy}&order=${state.order}`;
+  if (Number.isFinite(unchangedDays) && unchangedDays > 0) {
+    q += `&unchanged_days=${unchangedDays}`;
+  }
+
+  tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:#999;">加载中...</td></tr>';
+  updateSortIcons();
+  try {
+    const json = await apiJSON('/api/people' + q);
+    if (json.code !== 0) {
+      setStatus(json.msg);
+      return;
+    }
+    const items = json.data.items || [];
+    state.total = json.data.total || items.length;
+    document.getElementById('totalInfo').textContent = `共 ${state.total} 人`;
+    renderPeople(items);
+  } catch (_) {
+    setStatus('加载失败');
+    tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:red;">加载失败</td></tr>';
+  }
+}
+
+function renderPeople(items) {
+  tbody.innerHTML = '';
+  if (!items.length) {
+    tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:#999;padding:20px;">暂无数据</td></tr>';
+    return;
+  }
+  items.forEach(row => {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td><button class="name-btn" onclick="openDetail('${encodeURIComponent(row.name)}', '${(row.name || '').replace(/'/g, "\\'")}')">${row.name}</button></td>
+      <td>${row.current_batch || '-'}</td>
+      <td>${row.previous_batch || '-'}</td>
+      <td>${renderStatus(row)}</td>
+      <td>${formatDate(row.last_updated)}</td>
+      <td>${row.batch_total}</td>
+    `;
+    tbody.appendChild(tr);
+  });
+}
+
+function openDetail(encodedName, displayName) {
+  currentDetailEncoded = encodedName;
+  currentDetailDisplayName = displayName;
+  loadCurrentDetail();
+}
+
+async function loadCurrentDetail() {
+  const json = await apiJSON(`/api/people/${currentDetailEncoded}/batches`);
+  if (json.code !== 0) {
+    setStatus(json.msg);
+    return;
+  }
+  const items = json.data.items || [];
+  document.getElementById('detailTitle').textContent = `${currentDetailDisplayName} - 批次详情`;
+  document.getElementById('detailMeta').textContent = `共 ${items.length} 条批次记录`;
+  detailBody.innerHTML = '';
+  if (!items.length) {
+    detailBody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:#999;padding:20px;">暂无批次记录</td></tr>';
+  } else {
+    items.forEach(item => {
+      const tr = document.createElement('tr');
+      const itemJson = JSON.stringify(item).replace(/"/g, '&quot;');
+      tr.innerHTML = `
+        <td>${item.ocr_text || '-'}</td>
+        <td>${item.count}</td>
+        <td>${formatDate(item.updated_at)}</td>
+        <td title="${item.screenshot_path || ''}">${item.screenshot_path || '-'}</td>
+        <td>
+          <button class="secondary" style="padding:4px 8px;font-size:12px;" onclick="openEditBatch(${itemJson})">编辑</button>
+          <button class="secondary" style="padding:4px 8px;font-size:12px;background:#e53e3e;" onclick="deleteBatchRecord('${item.id}')">删除</button>
+        </td>
+      `;
+      detailBody.appendChild(tr);
+    });
+  }
+  detailModal.classList.add('open');
+}
+
+function closeDetail() {
+  detailModal.classList.remove('open');
+}
+
+function openEditBatch(item) {
+  document.getElementById('editId').value = item.id;
+  document.getElementById('editName').value = currentDetailDisplayName;
+  document.getElementById('editOCRText').value = item.ocr_text || '';
+  document.getElementById('editCount').value = item.count ?? 0;
+  editModal.classList.add('open');
+}
+
+function closeEdit() {
+  editModal.classList.remove('open');
+}
+
+function openAdd() {
+  document.getElementById('addName').value = '';
+  document.getElementById('addOCRText').value = '';
+  addModal.classList.add('open');
+}
+
+function closeAdd() {
+  addModal.classList.remove('open');
+}
+
+async function saveEditBatch() {
+  const id = document.getElementById('editId').value;
+  const name = document.getElementById('editName').value.trim();
+  const ocr_text = document.getElementById('editOCRText').value.trim();
+  const count = Number(document.getElementById('editCount').value);
+  if (!name) {
+    setStatus('角色名不能为空');
+    return;
+  }
+  const json = await apiJSON(`/api/records/${id}`, {
+    method: 'PUT',
+    body: JSON.stringify({ name, ocr_text, count })
+  });
+  if (json.code !== 0) {
+    setStatus(json.msg);
+    return;
+  }
+  closeEdit();
+  await loadPeople();
+  await loadCurrentDetail();
+  setStatus('编辑成功');
+}
+
+async function deleteBatchRecord(id) {
+  const json = await apiJSON('/api/records/batch', {
+    method: 'DELETE',
+    body: JSON.stringify({ ids: [id] })
+  });
+  if (json.code !== 0) {
+    setStatus(json.msg);
+    return;
+  }
+  await loadPeople();
+  await loadCurrentDetail();
+  setStatus('删除成功');
+}
+
+async function resetAllCounts() {
+  if (!confirm('确认要清空全部数据吗？此操作不可恢复。')) return;
+  const json = await apiJSON('/api/records/clear', {
+    method: 'POST',
+    body: JSON.stringify({})
+  });
+  if (json.code !== 0) {
+    setStatus(json.msg);
+    return;
+  }
+  await loadPeople();
+  if (detailModal.classList.contains('open') && currentDetailEncoded) {
+    closeDetail();
+  }
+  setStatus('已清空全部数据');
+}
+
+async function submitManualAdd() {
+  const name = document.getElementById('addName').value.trim();
+  const ocr_text = document.getElementById('addOCRText').value.trim();
+  if (!name) {
+    setStatus('角色名不能为空');
+    return;
+  }
+  const json = await apiJSON('/api/records/manual', {
+    method: 'POST',
+    body: JSON.stringify({ name, ocr_text })
+  });
+  if (json.code !== 0) {
+    setStatus(json.msg);
+    return;
+  }
+  closeAdd();
+  await loadPeople();
+  setStatus(`新增成功：${name}`);
+}
+
+async function loadLogs() {
+  try {
+    const json = await apiJSON('/api/logs?limit=200');
+    if (json.code !== 0) return;
+    const items = json.data.items || [];
+    const isNearBottom = logBox.scrollHeight - logBox.scrollTop - logBox.clientHeight < 50;
+    logBox.textContent = items.length ? items.join('\n') : '暂无日志';
+    if (isNearBottom || firstLogLoad) {
+      logBox.scrollTop = logBox.scrollHeight;
+      firstLogLoad = false;
+    }
+  } catch (_) {
+  }
+}
+
+function startLogPolling() {
+  if (logTimer) return;
+  logTimer = setInterval(loadLogs, 1200);
+}
+
+document.getElementById('btnCapture').onclick = async () => {
+  setStatus('识别中...');
+  await loadLogs();
+  const json = await apiJSON('/api/ocr', { method: 'POST' });
+  if (json.code !== 0) { setStatus(json.msg); return; }
+  setStatus(`识别成功：${json.data.name}，count=${json.data.count}`);
+  await loadLogs();
+  await loadPeople();
+};
+
+document.getElementById('btnOnlyShot').onclick = async () => {
+  setStatus('截图中...');
+  const res = await fetch('/api/screenshot', { method: 'POST' });
+  if (!res.ok) { setStatus('截图失败'); return; }
+  const blob = await res.blob();
+  previewEl.src = URL.createObjectURL(blob);
+  setStatus('截图成功');
+  await loadLogs();
+};
+
+document.getElementById('btnFilter').onclick = loadPeople;
+document.getElementById('btnRefreshLogs').onclick = loadLogs;
+document.getElementById('btnManualAdd').onclick = openAdd;
+document.getElementById('btnResetAll').onclick = resetAllCounts;
+document.getElementById('btnCloseDetail').onclick = closeDetail;
+document.getElementById('btnCloseEdit').onclick = closeEdit;
+document.getElementById('btnSaveEdit').onclick = saveEditBatch;
+document.getElementById('btnCloseAdd').onclick = closeAdd;
+document.getElementById('btnSubmitAdd').onclick = submitManualAdd;
+detailModal.addEventListener('click', (e) => {
+  if (e.target === detailModal) closeDetail();
+});
+editModal.addEventListener('click', (e) => {
+  if (e.target === editModal) closeEdit();
+});
+addModal.addEventListener('click', (e) => {
+  if (e.target === addModal) closeAdd();
+});
+
+startLogPolling();
+loadLogs();
+loadPeople();
+</script>
+</body>
+</html>

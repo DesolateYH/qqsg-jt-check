@@ -1,9 +1,9 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/csv"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -13,7 +13,9 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"qqsg-jt-check/internal/ocr"
+	"qqsg-jt-check/internal/webapp"
 	"regexp"
 	"sort"
 	"strings"
@@ -130,22 +132,76 @@ const (
 )
 
 func main() {
-	fmt.Println("=== QQ Three Kingdoms Legion List Scraper ===")
-	fmt.Println("Make sure the game window is visible and not obstructed.")
-	fmt.Println("This mode will create a long screenshot of two columns.")
-	fmt.Println("-----------------------------------------------------")
+	webapp.HookStdLogger()
+	webapp.SetLegacyCaptureFunc(captureLegacyForWeb)
+	if err := webapp.Run(); err != nil {
+		log.Fatalf("启动失败: %v", err)
+	}
+}
 
-	// 1. Calibration
-	calibrate()
+func captureLegacyForWeb() (webapp.LegacyCaptureResult, error) {
+	webapp.AddUILog("旧版流程开始，准备清理历史OCR结果")
+	if err := os.Remove("ocr_result.csv"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return webapp.LegacyCaptureResult{}, err
+	}
 
-	// 2. Capture Long Screenshot
+	webapp.AddUILog("开始模板识别")
+	if err := calibrate(); err != nil {
+		return webapp.LegacyCaptureResult{}, err
+	}
+	webapp.AddUILog("模板识别完成，开始滚动截图")
 	runAutomation()
 
-	fmt.Println("Done! Press Enter to exit.")
-	bufio.NewReader(os.Stdin).ReadBytes('\n')
+	webapp.AddUILog("开始读取OCR结果文件")
+	rows, err := readLegacyOCRRows("ocr_result.csv")
+	if err != nil {
+		return webapp.LegacyCaptureResult{}, err
+	}
+	webapp.AddUILog("OCR结果读取完成，共 %d 行", len(rows))
 
-	// Stop the OCR server when exiting
-	stopOCRServer()
+	wd, err := os.Getwd()
+	if err != nil {
+		return webapp.LegacyCaptureResult{}, err
+	}
+	outputFileName := filepath.Join(wd, time.Now().Format("20060102")+".png")
+	webapp.AddUILog("截图流程完成，图片路径：%s", outputFileName)
+	return webapp.LegacyCaptureResult{
+		ScreenshotPath: outputFileName,
+		Rows:           rows,
+	}, nil
+}
+
+func readLegacyOCRRows(csvPath string) ([]webapp.LegacyRow, error) {
+	f, err := os.Open(csvPath)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	reader := csv.NewReader(f)
+	records, err := reader.ReadAll()
+	if err != nil {
+		return nil, err
+	}
+	rows := make([]webapp.LegacyRow, 0, len(records))
+	for i, rec := range records {
+		if len(rec) < 2 {
+			continue
+		}
+		name := strings.TrimPrefix(strings.TrimSpace(rec[0]), "\uFEFF")
+		number := strings.TrimSpace(rec[1])
+		if i == 0 && strings.EqualFold(name, "name") {
+			continue
+		}
+		if name == "" {
+			continue
+		}
+		rows = append(rows, webapp.LegacyRow{
+			Name:   name,
+			Number: number,
+		})
+	}
+	return rows, nil
 }
 
 func stopOCRServer() {
@@ -176,7 +232,8 @@ func stopOCRServer() {
 	}
 }
 
-func calibrate() {
+func calibrate() error {
+	webapp.AddUILog("模板识别：截取全屏并匹配四个关键模板")
 	fmt.Println("\n--- Calibration Phase (Auto Templates) ---")
 	fmt.Println("正在通过模板图片自动识别表格区域，请保持游戏窗口完全可见。")
 
@@ -184,33 +241,34 @@ func calibrate() {
 	// 在屏幕上查找四张图片的位置： 序号.jpg 、 福利完成.jpg、箭头.jpg 和 职业.jpg。
 	screenImg, err := robotgo.CaptureImg()
 	if err != nil {
-		log.Fatalf("截取全屏失败: %v", err)
+		return fmt.Errorf("截取全屏失败: %w", err)
 	}
 
 	seqTpl, err := loadImage("templates/序号.jpg")
 	if err != nil {
-		log.Fatalf("加载 序号.jpg 失败: %v", err)
+		return fmt.Errorf("加载 序号.jpg 失败: %w", err)
 	}
 	welfareTpl, err := loadImage("templates/福利完成.jpg")
 	if err != nil {
-		log.Fatalf("加载 福利完成.jpg 失败: %v", err)
+		return fmt.Errorf("加载 福利完成.jpg 失败: %w", err)
 	}
 	arrowTpl, err := loadImage("templates/箭头.jpg")
 	if err != nil {
-		log.Fatalf("加载 箭头.jpg 失败: %v", err)
+		return fmt.Errorf("加载 箭头.jpg 失败: %w", err)
 	}
 	jobTpl, err := loadImage("templates/职业.jpg")
 	if err != nil {
-		log.Fatalf("加载 职业.jpg 失败: %v", err)
+		return fmt.Errorf("加载 职业.jpg 失败: %w", err)
 	}
 
 	fmt.Println("正在尝试多分辨率匹配...")
 	// Use higher tolerance (8000) to account for resizing artifacts and color shifts
 	scale, seqX, seqY, ok := findBestScale(screenImg, seqTpl, 12000)
 	if !ok {
-		log.Fatalf("没有在屏幕上识别到 序号.jpg 对应的文字，请确认它在屏幕内。")
+		return errors.New("没有在屏幕上识别到 序号.jpg 对应的文字，请确认它在屏幕内")
 	}
 	fmt.Printf("Detected UI Scale: %.2f\n", scale)
+	webapp.AddUILog("模板识别：UI缩放 %.2f", scale)
 
 	if scale != 1.0 {
 		seqTpl = resizeImage(seqTpl, scale)
@@ -222,15 +280,15 @@ func calibrate() {
 	// Use findRightMostTemplate for Welfare to avoid false positives on the left side
 	welfareX, welfareY, ok := findRightMostTemplate(screenImg, welfareTpl, 12000)
 	if !ok {
-		log.Fatalf("没有在屏幕上识别到 福利完成.jpg 对应的文字，请确认它在屏幕内。")
+		return errors.New("没有在屏幕上识别到 福利完成.jpg 对应的文字，请确认它在屏幕内")
 	}
 	arrowX, arrowY, ok := findTemplate(screenImg, arrowTpl, 12000)
 	if !ok {
-		log.Fatalf("没有在屏幕上识别到 箭头.jpg 对应的图标，请确认它在屏幕内。")
+		return errors.New("没有在屏幕上识别到 箭头.jpg 对应的图标，请确认它在屏幕内")
 	}
 	jobX, jobY, ok := findTemplate(screenImg, jobTpl, 12000)
 	if !ok {
-		log.Fatalf("没有在屏幕上识别到 职业.jpg 对应的文字，请确认它在屏幕内。")
+		return errors.New("没有在屏幕上识别到 职业.jpg 对应的文字，请确认它在屏幕内")
 	}
 
 	seqBounds := seqTpl.Bounds()
@@ -242,6 +300,7 @@ func calibrate() {
 	fmt.Printf("Found '福利完成.jpg' at (%d, %d)\n", welfareX, welfareY)
 	fmt.Printf("Found '箭头.jpg' at (%d, %d)\n", arrowX, arrowY)
 	fmt.Printf("Found '职业.jpg' at (%d, %d)\n", jobX, jobY)
+	webapp.AddUILog("模板识别成功：序号(%d,%d) 福利(%d,%d) 箭头(%d,%d) 职业(%d,%d)", seqX, seqY, welfareX, welfareY, arrowX, arrowY, jobX, jobY)
 
 	// 2. 确定截图区域边界
 	// - 第一列数据范围：从序号右下角到职业左下角的区域
@@ -268,10 +327,10 @@ func calibrate() {
 	col2Width = col2RightX - col2LeftX
 
 	if col1Width <= 0 {
-		log.Fatalf("Column 1 width invalid: Left(%d) >= Right(%d)", col1LeftX, col1RightX)
+		return fmt.Errorf("column 1 width invalid: Left(%d) >= Right(%d)", col1LeftX, col1RightX)
 	}
 	if col2Width <= 0 {
-		log.Fatalf("Column 2 width invalid: Left(%d) >= Right(%d)", col2LeftX, col2RightX)
+		return fmt.Errorf("column 2 width invalid: Left(%d) >= Right(%d)", col2LeftX, col2RightX)
 	}
 
 	// 整个截图区域（包含中间的空白，稍后裁切）
@@ -280,10 +339,10 @@ func calibrate() {
 	height := bottomY - topY
 
 	if totalWidth <= 0 {
-		log.Fatalf("Total width calculation failed: Left(%d) >= Right(%d)", col1LeftX, col2RightX)
+		return fmt.Errorf("total width calculation failed: Left(%d) >= Right(%d)", col1LeftX, col2RightX)
 	}
 	if height <= 0 {
-		log.Fatalf("Height calculation failed: Top(%d) >= Bottom(%d)", topY, bottomY)
+		return fmt.Errorf("height calculation failed: Top(%d) >= Bottom(%d)", topY, bottomY)
 	}
 
 	// Check gap
@@ -301,13 +360,17 @@ func calibrate() {
 	fmt.Printf("\nFinal Screenshot Area (Before Crop): %+v\n", tableRect)
 	fmt.Printf("Column 1 Width: %d\n", col1Width)
 	fmt.Printf("Column 2 Width: %d\n", col2Width)
+	webapp.AddUILog("截图区域已确定：x=%d y=%d w=%d h=%d", tableRect.X, tableRect.Y, tableRect.W, tableRect.H)
 
 	fmt.Println("\n模板识别完成，请在游戏表格中点击一次鼠标左键开始截长图。")
+	webapp.AddUILog("等待鼠标左键点击开始截长图")
 	waitStartClick()
+	return nil
 }
 
 func waitStartClick() {
 	fmt.Println("等待鼠标左键点击以开始滚动截图...")
+	webapp.AddUILog("监听鼠标左键中")
 	evChan := hook.Start()
 	defer hook.End()
 
@@ -318,11 +381,13 @@ func waitStartClick() {
 	}
 
 	time.Sleep(500 * time.Millisecond)
+	webapp.AddUILog("已接收到左键点击，准备滚动截图")
 }
 
 func runAutomation() {
 	fmt.Println("\n--- Starting Long Screenshot Capture ---")
 	fmt.Println("The program will now scroll and capture. Press 'Ctrl+C' to stop manually if needed.")
+	webapp.AddUILog("滚动截图开始")
 	time.Sleep(1 * time.Second)
 
 	const maxPages = 20
@@ -332,9 +397,11 @@ func runAutomation() {
 
 	for i := 0; i < maxPages; i++ {
 		fmt.Printf("Capturing page %d\n", i+1)
+		webapp.AddUILog("正在截图第 %d 页", i+1)
 		img, err := robotgo.CaptureImg(tableRect.X, tableRect.Y, tableRect.W, tableRect.H)
 		if err != nil {
 			log.Printf("CaptureImg error: %v", err)
+			webapp.AddUILog("截图失败：%v", err)
 			break
 		}
 		if img == nil {
@@ -348,6 +415,7 @@ func runAutomation() {
 
 		if prevImg != nil && sameImage(prevImg, pageImg) {
 			fmt.Println("Reached bottom, no new content detected.")
+			webapp.AddUILog("检测到已到底部，停止翻页")
 			break
 		}
 
@@ -371,6 +439,7 @@ func runAutomation() {
 
 	if len(imagesList) == 0 {
 		fmt.Println("No images captured.")
+		webapp.AddUILog("未捕获到任何截图")
 		return
 	}
 
@@ -387,18 +456,22 @@ func runAutomation() {
 	outFile, err := os.Create(outputFileName)
 	if err != nil {
 		log.Printf("Error creating image file: %v", err)
+		webapp.AddUILog("创建长图文件失败：%v", err)
 		return
 	}
 	defer outFile.Close()
 
 	if err := png.Encode(outFile, longImg); err != nil {
 		log.Printf("Error encoding PNG: %v", err)
+		webapp.AddUILog("写入长图失败：%v", err)
 		return
 	}
 
 	fmt.Printf("Saved long screenshot to %s\n", outputFileName)
+	webapp.AddUILog("长图保存成功：%s", outputFileName)
 
 	// Perform OCR on the left part of the stitched image
+	webapp.AddUILog("开始执行旧版OCR识别")
 	performOCR(longImg, col1Width)
 }
 
@@ -783,6 +856,7 @@ func diffUint32(a, b uint32) uint32 {
 
 func performOCR(img image.Image, width int) {
 	fmt.Println("\n--- Starting OCR on Left Section ---")
+	webapp.AddUILog("旧版OCR开始处理拼接长图")
 
 	b := img.Bounds()
 	// Crop the left part (0 to width)
@@ -815,6 +889,7 @@ func performOCR(img image.Image, width int) {
 	var imgBuf bytes.Buffer
 	if err := png.Encode(&imgBuf, leftImg); err != nil {
 		log.Printf("OCR: Error encoding image to buffer: %v", err)
+		webapp.AddUILog("旧版OCR编码图片失败：%v", err)
 		return
 	}
 
@@ -825,12 +900,14 @@ func performOCR(img image.Image, width int) {
 	// Ensure server is running
 	if err := startOCRServer(); err != nil {
 		log.Printf("OCR: Warning: Could not verify/start OCR server: %v", err)
+		webapp.AddUILog("OCR服务检查告警：%v", err)
 	}
 
 	response, err := client.Recognize(imgBuf.Bytes())
 	if err != nil {
 		log.Printf("OCR: Error calling OCR server: %v", err)
 		log.Println("Make sure the python ocr_server.py is running (use start_ocr.bat).")
+		webapp.AddUILog("调用OCR服务失败：%v", err)
 		return
 	}
 
@@ -838,6 +915,7 @@ func performOCR(img image.Image, width int) {
 
 	if response.Status != "success" {
 		log.Printf("OCR Server returned error: %s", response.Message)
+		webapp.AddUILog("OCR服务返回失败：%s", response.Message)
 		return
 	}
 
@@ -958,6 +1036,7 @@ func performOCR(img image.Image, width int) {
 	csvFile, err := os.Create("ocr_result.csv")
 	if err != nil {
 		log.Printf("OCR: Error creating CSV file: %v", err)
+		webapp.AddUILog("写入OCR结果失败：%v", err)
 		return
 	}
 	defer csvFile.Close()
@@ -988,6 +1067,7 @@ func performOCR(img image.Image, width int) {
 	}
 
 	fmt.Printf("OCR processing complete. Extracted %d rows to ocr_result.csv\n", count)
+	webapp.AddUILog("旧版OCR处理完成，提取 %d 行", count)
 }
 
 func startOCRServer() error {
@@ -995,10 +1075,12 @@ func startOCRServer() error {
 	conn, err := net.DialTimeout("tcp", "127.0.0.1:8000", 1*time.Second)
 	if err == nil {
 		conn.Close()
+		webapp.AddUILog("OCR服务已在线")
 		return nil // Already running
 	}
 
 	fmt.Println("OCR server not running. Starting it...")
+	webapp.AddUILog("OCR服务未运行，尝试自动启动")
 	// Start the batch file in a new window minimized
 	cmd := exec.Command("cmd", "/C", "start", "/min", "start_ocr.bat")
 	if err := cmd.Start(); err != nil {
@@ -1013,11 +1095,13 @@ func startOCRServer() error {
 		if err == nil {
 			conn.Close()
 			fmt.Println(" Ready!")
+			webapp.AddUILog("OCR服务启动成功")
 			return nil
 		}
 		fmt.Print(".")
 	}
 	fmt.Println()
+	webapp.AddUILog("OCR服务启动超时")
 	return fmt.Errorf("timed out waiting for OCR server")
 }
 
