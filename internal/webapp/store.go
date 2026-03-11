@@ -55,11 +55,14 @@ func (s *Store) Reload() error {
 	return s.Load()
 }
 
-func (s *Store) Add(name, ocrText, screenshotPath string) (Record, error) {
+func (s *Store) Add(name, ocrText, screenshotPath string, customTime time.Time) (Record, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	now := time.Now()
+	if !customTime.IsZero() {
+		now = customTime
+	}
 	current := s.nameCounter[name]
 	current++
 	s.nameCounter[name] = current
@@ -171,7 +174,7 @@ func (s *Store) ListPeople(q ListQuery) PersonListResult {
 	threshold := time.Now().AddDate(0, 0, -q.UnchangedDay)
 	for name, records := range grouped {
 		sort.SliceStable(records, func(i, j int) bool {
-			return records[i].UpdatedAt.After(records[j].UpdatedAt)
+			return records[i].CreatedAt.After(records[j].CreatedAt)
 		})
 		latest := records[0]
 		previous := ""
@@ -188,7 +191,7 @@ func (s *Store) ListPeople(q ListQuery) PersonListResult {
 			CurrentBatch:  current,
 			PreviousBatch: previous,
 			NoChange:      previous != "" && current == previous,
-			LastUpdated:   latest.UpdatedAt,
+			LastUpdated:   latest.CreatedAt,
 			BatchTotal:    len(records),
 		})
 	}
@@ -220,7 +223,7 @@ func (s *Store) ListPersonBatches(name string, fuzzy bool) PersonBatchResult {
 		})
 	}
 	sort.SliceStable(items, func(i, j int) bool {
-		return items[i].UpdatedAt.After(items[j].UpdatedAt)
+		return items[i].CreatedAt.After(items[j].CreatedAt)
 	})
 
 	return PersonBatchResult{
@@ -583,15 +586,15 @@ func calcLastChangeAt(records []Record) time.Time {
 	asc := make([]Record, len(records))
 	copy(asc, records)
 	sort.SliceStable(asc, func(i, j int) bool {
-		return asc[i].UpdatedAt.Before(asc[j].UpdatedAt)
+		return asc[i].CreatedAt.Before(asc[j].CreatedAt)
 	})
 
-	lastChangeAt := asc[0].UpdatedAt
+	lastChangeAt := asc[0].CreatedAt
 	prev := strings.TrimSpace(asc[0].OCRText)
 	for i := 1; i < len(asc); i++ {
 		current := strings.TrimSpace(asc[i].OCRText)
 		if current != prev {
-			lastChangeAt = asc[i].UpdatedAt
+			lastChangeAt = asc[i].CreatedAt
 			prev = current
 		}
 	}

@@ -1,0 +1,28 @@
+# Images
+*.png
+*.jpg
+*.jpeg
+*.gif
+
+# Go
+qqsg-jt-check.exe
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Logs
+*.log
+
+# Editor
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Trae
+.trae/
+
+# Data
+data/uploads/
+data/screenshots/

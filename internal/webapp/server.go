@@ -103,6 +103,7 @@ func (a *App) mountAPI(r *gin.Engine) {
 	{
 		api.POST("/screenshot", a.handleScreenshotBinary)
 		api.POST("/ocr", a.handleOCR)
+		api.POST("/upload", a.handleUploadOCR)
 		api.GET("/logs", a.handleLogs)
 		api.GET("/records", a.handleList)
 		api.GET("/people", a.handlePeople)

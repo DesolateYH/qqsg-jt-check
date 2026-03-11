@@ -1,9 +1,17 @@
 package webapp
 
 import (
+	"fmt"
+	"image"
+	_ "image/jpeg"
+	_ "image/png"
+	"io"
 	"log"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -37,6 +45,129 @@ func (a *App) handleScreenshotBinary(c *gin.Context) {
 	c.Data(http.StatusOK, "image/png", buf)
 }
 
+func (a *App) handleUploadOCR(c *gin.Context) {
+	file, header, err := c.Request.FormFile("file")
+	if err != nil {
+		fail(c, http.StatusBadRequest, 4001, "上传文件失败")
+		return
+	}
+	defer file.Close()
+
+	dateStr := c.PostForm("date")
+	var customTime time.Time
+	if dateStr != "" {
+		if t, err := time.Parse("2006-01-02", dateStr); err == nil {
+			// Set time to end of day or just use the date part?
+			// Usually users select a date, so let's use that date at current time or fixed time.
+			// To preserve order, maybe we want to keep it simple.
+			// Let's use the date provided.
+			customTime = t
+		}
+	}
+
+	uploadDir := filepath.Join(filepath.Dir(a.dataPath), "uploads")
+	if err := os.MkdirAll(uploadDir, 0755); err != nil {
+		fail(c, http.StatusInternalServerError, 5002, "创建上传目录失败")
+		return
+	}
+	filename := fmt.Sprintf("%d%s", time.Now().UnixNano(), filepath.Ext(header.Filename))
+	savePath := filepath.Join(uploadDir, filename)
+
+	out, err := os.Create(savePath)
+	if err != nil {
+		fail(c, http.StatusInternalServerError, 5003, "保存文件失败")
+		return
+	}
+	defer out.Close()
+
+	if _, err := io.Copy(out, file); err != nil {
+		fail(c, http.StatusInternalServerError, 5004, "写入文件失败")
+		return
+	}
+
+	// Re-open for OCR
+	imgFile, err := os.Open(savePath)
+	if err != nil {
+		fail(c, http.StatusInternalServerError, 5005, "读取文件失败")
+		return
+	}
+	defer imgFile.Close()
+
+	img, _, err := image.Decode(imgFile)
+	if err != nil {
+		// Try to just decode config first or handle error?
+		// image.Decode requires registered formats.
+		// We need to import image/jpeg and image/png in main or here.
+		// Assuming they are imported in screenshot.go or similar.
+		// Let's assume standard formats.
+		// But wait, image package needs side-effect imports.
+		// If not present, this will fail.
+		// Let's rely on ocr service if it takes a path or image.
+		// The interface `Recognize(img image.Image)` requires an image object.
+		// So I must decode it.
+		// I need to add imports for image/jpeg and image/png.
+		fail(c, http.StatusBadRequest, 4006, "无法识别图片格式")
+		return
+	}
+
+	// Crop header (timestamp)
+	// According to main.go, headerH is 40 pixels.
+	// We crop the top 40 pixels to remove the timestamp.
+	bounds := img.Bounds()
+	if bounds.Dy() > 40 {
+		if interfaceImg, ok := img.(interface {
+			SubImage(r image.Rectangle) image.Image
+		}); ok {
+			img = interfaceImg.SubImage(image.Rect(bounds.Min.X, bounds.Min.Y+40, bounds.Max.X, bounds.Max.Y))
+		}
+	}
+
+	ocrResult, err := a.ocr.Recognize(img)
+	if err != nil {
+		AddUILog("OCR识别失败：%v", err)
+		fail(c, http.StatusBadGateway, 5007, "OCR识别失败")
+		return
+	}
+
+	// Parse records
+	records := ParseOCRRecords(ocrResult.OCRText)
+	if len(records) == 0 {
+		// Fallback to single record if parse fails
+		name := strings.TrimSpace(ocrResult.Name)
+		if name == "" {
+			name = "unknown"
+		}
+		records = append(records, ParsedRecord{Name: name, Count: ocrResult.OCRText})
+	}
+
+	var last Record
+	var addedCount int
+	for _, rec := range records {
+		r, err := a.store.Add(rec.Name, rec.Count, savePath, customTime)
+		if err != nil {
+			log.Printf("save record failed: %v", err)
+			continue
+		}
+		last = r
+		addedCount++
+	}
+
+	if addedCount == 0 {
+		fail(c, http.StatusInternalServerError, 5008, "保存记录失败")
+		return
+	}
+
+	AddUILog("上传识别完成：新增 %d 条记录", addedCount)
+	// Return the last record or a summary
+	ok(c, gin.H{
+		"name":     last.Name,
+		"count":    last.Count, // This is batch count, not value
+		"added":    addedCount,
+		"path":     savePath,
+		"ocr_text": last.OCRText,
+	})
+}
+
 func (a *App) handleOCR(c *gin.Context) {
 	AddUILog("开始执行截图并识别")
 	if legacyFn := getLegacyCaptureFunc(); legacyFn != nil {
@@ -60,7 +191,7 @@ func (a *App) handleOCR(c *gin.Context) {
 			if name == "" {
 				continue
 			}
-			record, addErr := a.store.Add(name, strings.TrimSpace(row.Number), result.ScreenshotPath)
+			record, addErr := a.store.Add(name, strings.TrimSpace(row.Number), result.ScreenshotPath, time.Time{})
 			if addErr != nil {
 				log.Printf("save legacy record failed: %v", addErr)
 				AddUILog("保存识别记录失败：%v", addErr)
@@ -99,19 +230,34 @@ func (a *App) handleOCR(c *gin.Context) {
 		return
 	}
 
-	name := strings.TrimSpace(ocrResult.Name)
-	if name == "" {
-		name = "unknown"
+	records := ParseOCRRecords(ocrResult.OCRText)
+	if len(records) == 0 {
+		name := strings.TrimSpace(ocrResult.Name)
+		if name == "" {
+			name = "unknown"
+		}
+		records = append(records, ParsedRecord{Name: name, Count: ocrResult.OCRText})
 	}
-	record, err := a.store.Add(name, ocrResult.OCRText, path)
-	if err != nil {
-		log.Printf("save record failed: %v", err)
-		AddUILog("保存识别记录失败：%v", err)
-		fail(c, http.StatusInternalServerError, 5003, "保存识别记录失败")
+
+	var last Record
+	var addedCount int
+	for _, rec := range records {
+		r, err := a.store.Add(rec.Name, rec.Count, path, time.Time{})
+		if err != nil {
+			log.Printf("save record failed: %v", err)
+			continue
+		}
+		last = r
+		addedCount++
+	}
+
+	if addedCount == 0 {
+		fail(c, http.StatusInternalServerError, 5003, "保存记录失败")
 		return
 	}
-	AddUILog("识别完成：%s，count=%d", record.Name, record.Count)
-	ok(c, record)
+
+	AddUILog("识别完成：新增 %d 条记录", addedCount)
+	ok(c, last)
 }
 
 func (a *App) handleLogs(c *gin.Context) {
@@ -238,7 +384,7 @@ func (a *App) handleManualAdd(c *gin.Context) {
 		fail(c, http.StatusBadRequest, 4001, "name不能为空")
 		return
 	}
-	record, err := a.store.Add(name, strings.TrimSpace(req.OCRText), "")
+	record, err := a.store.Add(name, strings.TrimSpace(req.OCRText), "", time.Time{})
 	if err != nil {
 		fail(c, http.StatusInternalServerError, 5003, "保存识别记录失败")
 		return

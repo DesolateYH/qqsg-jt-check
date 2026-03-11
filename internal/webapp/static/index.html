@@ -41,6 +41,10 @@
       <div class="row">
         <button id="btnCapture">截图并识别</button>
         <button id="btnOnlyShot" class="secondary">仅截图预览</button>
+        <span style="border-left:1px solid #ddd; height:24px; margin:0 8px;"></span>
+        <input type="date" id="uploadDate" style="width:130px;" />
+        <input type="file" id="uploadFile" accept="image/*" style="width:200px;" />
+        <button id="btnUpload" class="secondary">上传并识别</button>
         <span id="status" class="muted">就绪</span>
       </div>
       <div style="margin-top:10px;">
@@ -69,7 +73,7 @@
       </div>
       <div class="row" style="margin-top:10px;">
         <button id="btnManualAdd" class="secondary">手动加人</button>
-        <button id="btnResetAll" class="danger">一键清零</button>
+        <button id="btnResetAll" class="danger">一键清空</button>
       </div>
     </div>
 
@@ -78,11 +82,11 @@
         <thead>
           <tr>
             <th onclick="toggleSort('name')">角色名 <span id="sort_name"></span></th>
-            <th onclick="toggleSort('current_batch')">当前批次次数 <span id="sort_current_batch"></span></th>
-            <th onclick="toggleSort('previous_batch')">上一批次次数 <span id="sort_previous_batch"></span></th>
+            <th onclick="toggleSort('current_batch')">最新日期次数 <span id="sort_current_batch"></span></th>
+            <th onclick="toggleSort('previous_batch')">上一日期次数 <span id="sort_previous_batch"></span></th>
             <th onclick="toggleSort('no_change')">变化状态 <span id="sort_no_change"></span></th>
-            <th onclick="toggleSort('last_updated')">最近统计时间 <span id="sort_last_updated"></span></th>
-            <th onclick="toggleSort('batch_total')">批次数量 <span id="sort_batch_total"></span></th>
+            <th onclick="toggleSort('last_updated')">最新日期 <span id="sort_last_updated"></span></th>
+            <th onclick="toggleSort('batch_total')">日期数量 <span id="sort_batch_total"></span></th>
           </tr>
         </thead>
         <tbody id="tbody"></tbody>
@@ -101,7 +105,7 @@
       <table style="margin-top:10px;">
         <thead>
           <tr>
-            <th>当前批次福利次数</th>
+            <th>该日期福利次数</th>
             <th>统计批次</th>
             <th>统计时间</th>
             <th>截图路径</th>
@@ -436,6 +440,43 @@ document.getElementById('btnOnlyShot').onclick = async () => {
   setStatus('截图成功');
   await loadLogs();
 };
+
+document.getElementById('btnUpload').onclick = async () => {
+  const fileInput = document.getElementById('uploadFile');
+  const dateInput = document.getElementById('uploadDate');
+  if (!fileInput.files.length) {
+    setStatus('请选择图片文件');
+    return;
+  }
+  
+  const formData = new FormData();
+  formData.append('file', fileInput.files[0]);
+  if (dateInput.value) {
+    formData.append('date', dateInput.value);
+  }
+  
+  setStatus('上传识别中...');
+  try {
+    const res = await fetch('/api/upload', {
+      method: 'POST',
+      body: formData
+    });
+    const json = await res.json();
+    if (json.code !== 0) {
+      setStatus(json.msg);
+      return;
+    }
+    setStatus(`上传识别成功：${json.data.name}，count=${json.data.count}`);
+    previewEl.src = URL.createObjectURL(fileInput.files[0]);
+    await loadLogs();
+    await loadPeople();
+  } catch (e) {
+    setStatus('上传失败：' + e.message);
+  }
+};
+
+// Set default date to today
+document.getElementById('uploadDate').valueAsDate = new Date();
 
 document.getElementById('btnFilter').onclick = loadPeople;
 document.getElementById('btnRefreshLogs').onclick = loadLogs;
