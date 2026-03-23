@@ -46,6 +46,7 @@ func (s *OCRService) Recognize(img image.Image) (OCRResult, error) {
 		} else {
 			// Log the error to help debugging, but don't stop execution
 			fmt.Printf("Python OCR service failed: %v\n", err)
+			AddUILog("Python OCR 服务连接失败: %v，尝试使用本地 Tesseract...", err)
 		}
 	} else {
 		return OCRResult{}, fmt.Errorf("failed to encode image: %w", err)

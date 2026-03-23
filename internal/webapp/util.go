@@ -75,18 +75,39 @@ func ParseOCRRecords(text string) []ParsedRecord {
 
 			// Filter out common noise
 			// We relax the filter to allow more names
-			if len(name) < 2 && !isChinese(name) {
-				// If name is short and not Chinese, it might still be valid if it contains special chars
-				// Check if it contains at least one non-punctuation char
-				hasContent := false
-				for _, r := range name {
-					if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r > 127 {
-						hasContent = true
-						break
-					}
+
+			// Format name: keep only valid characters (Chinese, alphanumeric, common punctuation)
+			// Prefer Chinese characters for name
+
+			// Strategy:
+			// 1. Extract all Chinese characters
+			// 2. If Chinese exists, use it as the primary name
+			// 3. If no Chinese, use the original name (fallback)
+
+			var chineseBuilder strings.Builder
+			for _, r := range name {
+				if r >= 0x4e00 && r <= 0x9fff {
+					chineseBuilder.WriteRune(r)
 				}
-				if !hasContent {
-					continue
+			}
+			chineseName := chineseBuilder.String()
+
+			if chineseName != "" {
+				name = chineseName
+			} else {
+				// Fallback to original logic if no Chinese found
+				if len(name) < 2 {
+					// Check if it contains at least one non-punctuation char
+					hasContent := false
+					for _, r := range name {
+						if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r > 127 {
+							hasContent = true
+							break
+						}
+					}
+					if !hasContent {
+						continue
+					}
 				}
 			}
 
