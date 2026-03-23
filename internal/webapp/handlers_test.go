@@ -193,3 +193,52 @@ func TestManualAddPeopleAndResetAll(t *testing.T) {
 		t.Fatalf("expect total=0 after clear")
 	}
 }
+
+func TestAliasesAndMergeAuditsHandlers(t *testing.T) {
+	a, r := newTestApp(t)
+	_, _ = a.store.Add("张三丰", "10", "1.png")
+	_, _ = a.store.Add(" 张三丰 ", "11", "2.png")
+	_, _ = a.store.Add("张山丰", "12", "3.png")
+
+	req := httptest.NewRequest(http.MethodGet, "/api/aliases?name=张三丰&fuzzy=true", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("aliases status: %d", w.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/merge-audits?decision=auto_merge", nil)
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("merge audits status: %d", w.Code)
+	}
+}
+
+func TestPeopleFilterByRecentUnchangedBatches(t *testing.T) {
+	a, r := newTestApp(t)
+	_, _ = a.store.Add("same_user", "20", "1.png")
+	_, _ = a.store.Add("same_user", "20", "2.png")
+	_, _ = a.store.Add("changed_user", "30", "3.png")
+	_, _ = a.store.Add("changed_user", "31", "4.png")
+
+	req := httptest.NewRequest(http.MethodGet, "/api/people?unchanged_days=2", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("people filter status: %d", w.Code)
+	}
+
+	var resp APIResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response failed: %v", err)
+	}
+	data, ok := resp.Data.(map[string]interface{})
+	if !ok {
+		t.Fatalf("invalid data type")
+	}
+	total, ok := data["total"].(float64)
+	if !ok || int(total) != 1 {
+		t.Fatalf("expect total=1, got %v", data["total"])
+	}
+}

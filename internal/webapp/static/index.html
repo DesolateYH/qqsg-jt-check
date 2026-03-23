@@ -67,7 +67,7 @@
           <option value="false">精确匹配</option>
           <option value="true">模糊匹配</option>
         </select>
-        <input id="unchangedDays" type="number" value="" min="0" placeholder="N天未变化" style="width:120px;" />
+        <input id="unchangedDays" type="number" value="" min="2" step="1" placeholder="最近N统计批次未变化" style="width:180px;" />
         <button id="btnFilter">查询</button>
         <span id="totalInfo" class="muted"></span>
       </div>
@@ -219,9 +219,9 @@ async function loadPeople() {
   const name = encodeURIComponent(document.getElementById('nameFilter').value.trim());
   const fuzzy = document.getElementById('fuzzy').value;
   const unchangedDaysRaw = document.getElementById('unchangedDays').value.trim();
-  const unchangedDays = Number(unchangedDaysRaw);
+  const unchangedDays = Math.trunc(Number(unchangedDaysRaw));
   let q = `?name=${name}&fuzzy=${fuzzy}&sort_by=${state.sortBy}&order=${state.order}`;
-  if (Number.isFinite(unchangedDays) && unchangedDays > 0) {
+  if (Number.isFinite(unchangedDays) && unchangedDays >= 2) {
     q += `&unchanged_days=${unchangedDays}`;
   }
 

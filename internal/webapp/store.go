@@ -5,25 +5,37 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strconv"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
 type Store struct {
-	mu          sync.RWMutex
-	filePath    string
-	records     []Record
-	nameCounter map[string]int
+	mu               sync.RWMutex
+	filePath         string
+	records          []Record
+	nameCounter      map[string]int
+	aliasToCanonical map[string]string
+	aliases          map[string]NameAlias
+	mergeAudits      []MergeAudit
+}
+
+type persistedStore struct {
+	Records     []Record     `json:"records"`
+	Aliases     []NameAlias  `json:"aliases,omitempty"`
+	MergeAudits []MergeAudit `json:"merge_audits,omitempty"`
 }
 
 func NewStore(filePath string) *Store {
 	return &Store{
-		filePath:    filePath,
-		records:     make([]Record, 0, 128),
-		nameCounter: make(map[string]int),
+		filePath:         filePath,
+		records:          make([]Record, 0, 128),
+		nameCounter:      make(map[string]int),
+		aliasToCanonical: make(map[string]string),
+		aliases:          make(map[string]NameAlias),
+		mergeAudits:      make([]MergeAudit, 0, 128),
 	}
 }
 
@@ -39,15 +51,35 @@ func (s *Store) Load() error {
 		return err
 	}
 
-	var records []Record
+	storeData := persistedStore{
+		Records:     make([]Record, 0, 128),
+		Aliases:     make([]NameAlias, 0, 128),
+		MergeAudits: make([]MergeAudit, 0, 128),
+	}
 	if len(strings.TrimSpace(string(b))) > 0 {
-		if err := json.Unmarshal(b, &records); err != nil {
-			return err
+		if err := json.Unmarshal(b, &storeData); err != nil {
+			var records []Record
+			if fallbackErr := json.Unmarshal(b, &records); fallbackErr != nil {
+				return err
+			}
+			storeData.Records = records
 		}
 	}
 
-	s.records = records
+	s.records = storeData.Records
+	s.aliasToCanonical = make(map[string]string, len(storeData.Aliases))
+	s.aliases = make(map[string]NameAlias, len(storeData.Aliases))
+	for i := range storeData.Aliases {
+		alias := storeData.Aliases[i]
+		if alias.NormalizedName == "" {
+			continue
+		}
+		s.aliasToCanonical[alias.NormalizedName] = alias.CanonicalName
+		s.aliases[alias.NormalizedName] = alias
+	}
+	s.mergeAudits = storeData.MergeAudits
 	s.rebuildCounterLocked()
+	s.ensureSelfAliasesLocked()
 	return nil
 }
 
@@ -55,13 +87,20 @@ func (s *Store) Reload() error {
 	return s.Load()
 }
 
-func (s *Store) Add(name, ocrText, screenshotPath string, customTime time.Time) (Record, error) {
+func (s *Store) Add(name, ocrText, screenshotPath string, customTime ...time.Time) (Record, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	rawName := strings.TrimSpace(name)
 	now := time.Now()
-	if !customTime.IsZero() {
-		now = customTime
+	if len(customTime) > 0 && !customTime[0].IsZero() {
+		now = customTime[0]
+	}
+	canonical, decision, score, matchedName, reason := s.resolveCanonicalNameLocked(rawName)
+	if canonical != "" {
+		name = canonical
+	} else {
+		name = rawName
 	}
 	current := s.nameCounter[name]
 	current++
@@ -77,6 +116,19 @@ func (s *Store) Add(name, ocrText, screenshotPath string, customTime time.Time) 
 		UpdatedAt:      now,
 	}
 	s.records = append(s.records, record)
+	if reason == "" {
+		reason = "new_name"
+	}
+	s.appendAuditLocked(MergeAudit{
+		ID:             newID(),
+		CandidateName:  rawName,
+		NormalizedName: normalizeName(rawName),
+		MatchedName:    matchedName,
+		Score:          score,
+		Decision:       decision,
+		Reason:         reason,
+		CreatedAt:      now,
+	})
 	if err := s.saveLocked(); err != nil {
 		return Record{}, err
 	}
@@ -171,7 +223,6 @@ func (s *Store) ListPeople(q ListQuery) PersonListResult {
 	}
 
 	items := make([]PersonSummary, 0, len(grouped))
-	threshold := time.Now().AddDate(0, 0, -q.UnchangedDay)
 	for name, records := range grouped {
 		sort.SliceStable(records, func(i, j int) bool {
 			return records[i].CreatedAt.After(records[j].CreatedAt)
@@ -182,8 +233,7 @@ func (s *Store) ListPeople(q ListQuery) PersonListResult {
 			previous = strings.TrimSpace(records[1].OCRText)
 		}
 		current := strings.TrimSpace(latest.OCRText)
-		lastChangeAt := calcLastChangeAt(records)
-		if q.UnchangedDay > 0 && lastChangeAt.After(threshold) {
+		if q.UnchangedDay > 0 && !hasUnchangedRecentBatches(records, q.UnchangedDay) {
 			continue
 		}
 		items = append(items, PersonSummary{
@@ -191,7 +241,7 @@ func (s *Store) ListPeople(q ListQuery) PersonListResult {
 			CurrentBatch:  current,
 			PreviousBatch: previous,
 			NoChange:      previous != "" && current == previous,
-			LastUpdated:   latest.CreatedAt,
+			LastUpdated:   latest.UpdatedAt,
 			BatchTotal:    len(records),
 		})
 	}
@@ -201,6 +251,22 @@ func (s *Store) ListPeople(q ListQuery) PersonListResult {
 		Total: len(items),
 		Items: items,
 	}
+}
+
+func hasUnchangedRecentBatches(records []Record, required int) bool {
+	if required <= 0 {
+		return true
+	}
+	if len(records) < required {
+		return false
+	}
+	base := strings.TrimSpace(records[0].OCRText)
+	for i := 1; i < required; i++ {
+		if strings.TrimSpace(records[i].OCRText) != base {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Store) ListPersonBatches(name string, fuzzy bool) PersonBatchResult {
@@ -249,7 +315,8 @@ func (s *Store) Update(id, name, ocrText string, count int) (Record, error) {
 
 	oldName := s.records[idx].Name
 	if name != "" {
-		s.records[idx].Name = name
+		s.records[idx].Name = strings.TrimSpace(name)
+		s.upsertAliasLocked(s.records[idx].Name, s.records[idx].Name, 1)
 	}
 	if ocrText != "" {
 		s.records[idx].OCRText = ocrText
@@ -323,6 +390,9 @@ func (s *Store) ClearAll() error {
 
 	s.records = make([]Record, 0, 128)
 	s.nameCounter = make(map[string]int)
+	s.aliasToCanonical = make(map[string]string)
+	s.aliases = make(map[string]NameAlias)
+	s.mergeAudits = make([]MergeAudit, 0, 128)
 	return s.saveLocked()
 }
 
@@ -362,11 +432,77 @@ func (s *Store) ExportCSV(ids []string) string {
 	return b.String()
 }
 
+func (s *Store) ListAliases(name string, fuzzy bool, limit int) []NameAlias {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	items := make([]NameAlias, 0, len(s.aliases))
+	for _, alias := range s.aliases {
+		target := alias.CanonicalName
+		if target == "" {
+			target = alias.AliasName
+		}
+		if !matchName(target, name, fuzzy) {
+			continue
+		}
+		items = append(items, alias)
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		if items[i].HitCount == items[j].HitCount {
+			if items[i].UpdatedAt.Equal(items[j].UpdatedAt) {
+				return items[i].NormalizedName < items[j].NormalizedName
+			}
+			return items[i].UpdatedAt.After(items[j].UpdatedAt)
+		}
+		return items[i].HitCount > items[j].HitCount
+	})
+	if limit > 0 && len(items) > limit {
+		return items[:limit]
+	}
+	return items
+}
+
+func (s *Store) ListMergeAudits(name, decision string, fuzzy bool, limit int) []MergeAudit {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	decision = strings.TrimSpace(strings.ToLower(decision))
+	items := make([]MergeAudit, 0, len(s.mergeAudits))
+	for i := len(s.mergeAudits) - 1; i >= 0; i-- {
+		audit := s.mergeAudits[i]
+		if decision != "" && strings.ToLower(strings.TrimSpace(audit.Decision)) != decision {
+			continue
+		}
+		if name != "" {
+			if !matchName(audit.CandidateName, name, fuzzy) && !matchName(audit.MatchedName, name, fuzzy) {
+				continue
+			}
+		}
+		items = append(items, audit)
+		if limit > 0 && len(items) >= limit {
+			break
+		}
+	}
+	return items
+}
+
 func (s *Store) saveLocked() error {
 	if err := os.MkdirAll(filepath.Dir(s.filePath), 0o755); err != nil {
 		return err
 	}
-	b, err := json.MarshalIndent(s.records, "", "  ")
+	aliases := make([]NameAlias, 0, len(s.aliases))
+	for _, alias := range s.aliases {
+		aliases = append(aliases, alias)
+	}
+	sort.SliceStable(aliases, func(i, j int) bool {
+		return aliases[i].NormalizedName < aliases[j].NormalizedName
+	})
+	data := persistedStore{
+		Records:     s.records,
+		Aliases:     aliases,
+		MergeAudits: s.mergeAudits,
+	}
+	b, err := json.MarshalIndent(data, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -379,11 +515,105 @@ func (s *Store) saveLocked() error {
 
 func (s *Store) rebuildCounterLocked() {
 	s.nameCounter = make(map[string]int, len(s.records))
+	s.aliasToCanonical = make(map[string]string, len(s.records))
+	if s.aliases == nil {
+		s.aliases = make(map[string]NameAlias, len(s.records))
+	}
 	for i := range s.records {
 		r := s.records[i]
 		if s.nameCounter[r.Name] < r.Count {
 			s.nameCounter[r.Name] = r.Count
 		}
+		s.upsertAliasLocked(r.Name, r.Name, 1)
+	}
+}
+
+func (s *Store) ensureSelfAliasesLocked() {
+	for i := range s.records {
+		name := strings.TrimSpace(s.records[i].Name)
+		if name == "" {
+			continue
+		}
+		s.upsertAliasLocked(name, name, 1)
+	}
+}
+
+func (s *Store) resolveCanonicalNameLocked(rawName string) (string, string, float64, string, string) {
+	name := strings.TrimSpace(rawName)
+	if name == "" {
+		return "unknown", "new_person", 0, "", "empty_name"
+	}
+	norm := normalizeName(name)
+	if norm == "" {
+		return name, "new_person", 0, "", "normalize_empty"
+	}
+	if canonical, ok := s.aliasToCanonical[norm]; ok && canonical != "" {
+		s.upsertAliasLocked(name, canonical, 1)
+		return canonical, "auto_merge", 1, canonical, "alias_exact"
+	}
+
+	bestName := ""
+	bestScore := 0.0
+	for candidate := range s.nameCounter {
+		candidate = strings.TrimSpace(candidate)
+		if candidate == "" {
+			continue
+		}
+		score := scoreName(norm, normalizeName(candidate))
+		if score > bestScore {
+			bestScore = score
+			bestName = candidate
+		}
+	}
+
+	if bestScore >= 0.90 && bestName != "" {
+		s.upsertAliasLocked(name, bestName, bestScore)
+		return bestName, "auto_merge", bestScore, bestName, "score_high"
+	}
+	if bestScore >= 0.78 && bestName != "" {
+		s.upsertAliasLocked(name, name, bestScore)
+		return name, "manual_pending", bestScore, bestName, "score_mid"
+	}
+	s.upsertAliasLocked(name, name, bestScore)
+	return name, "new_person", bestScore, "", "score_low"
+}
+
+func (s *Store) upsertAliasLocked(aliasName, canonicalName string, score float64) {
+	aliasName = strings.TrimSpace(aliasName)
+	canonicalName = strings.TrimSpace(canonicalName)
+	if aliasName == "" || canonicalName == "" {
+		return
+	}
+	norm := normalizeName(aliasName)
+	if norm == "" {
+		return
+	}
+	now := time.Now()
+	existing, ok := s.aliases[norm]
+	if ok {
+		existing.HitCount++
+		existing.AliasName = aliasName
+		existing.CanonicalName = canonicalName
+		existing.LastScore = score
+		existing.UpdatedAt = now
+		s.aliases[norm] = existing
+	} else {
+		s.aliases[norm] = NameAlias{
+			AliasName:      aliasName,
+			NormalizedName: norm,
+			CanonicalName:  canonicalName,
+			HitCount:       1,
+			LastScore:      score,
+			UpdatedAt:      now,
+		}
+	}
+	s.aliasToCanonical[norm] = canonicalName
+}
+
+func (s *Store) appendAuditLocked(audit MergeAudit) {
+	s.mergeAudits = append(s.mergeAudits, audit)
+	if len(s.mergeAudits) > 5000 {
+		s.mergeAudits = s.mergeAudits[len(s.mergeAudits)-5000:]
 	}
 }
 
@@ -553,6 +783,9 @@ func sortPeople(items []PersonSummary, sortBy, order string) {
 			leftRank := personStatusRank(items[i])
 			rightRank := personStatusRank(items[j])
 			if leftRank == rightRank {
+				if !items[i].LastUpdated.Equal(items[j].LastUpdated) {
+					return items[i].LastUpdated.After(items[j].LastUpdated)
+				}
 				if asc {
 					return items[i].Name < items[j].Name
 				}
@@ -586,15 +819,15 @@ func calcLastChangeAt(records []Record) time.Time {
 	asc := make([]Record, len(records))
 	copy(asc, records)
 	sort.SliceStable(asc, func(i, j int) bool {
-		return asc[i].CreatedAt.Before(asc[j].CreatedAt)
+		return asc[i].UpdatedAt.Before(asc[j].UpdatedAt)
 	})
 
-	lastChangeAt := asc[0].CreatedAt
+	lastChangeAt := asc[0].UpdatedAt
 	prev := strings.TrimSpace(asc[0].OCRText)
 	for i := 1; i < len(asc); i++ {
 		current := strings.TrimSpace(asc[i].OCRText)
 		if current != prev {
-			lastChangeAt = asc[i].CreatedAt
+			lastChangeAt = asc[i].UpdatedAt
 			prev = current
 		}
 	}

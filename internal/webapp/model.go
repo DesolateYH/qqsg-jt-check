@@ -78,3 +78,23 @@ type OCRResult struct {
 	Name    string `json:"name"`
 	OCRText string `json:"ocr_text"`
 }
+
+type NameAlias struct {
+	AliasName      string    `json:"alias_name"`
+	NormalizedName string    `json:"normalized_name"`
+	CanonicalName  string    `json:"canonical_name"`
+	HitCount       int       `json:"hit_count"`
+	LastScore      float64   `json:"last_score"`
+	UpdatedAt      time.Time `json:"updated_at"`
+}
+
+type MergeAudit struct {
+	ID             string    `json:"id"`
+	CandidateName  string    `json:"candidate_name"`
+	NormalizedName string    `json:"normalized_name"`
+	MatchedName    string    `json:"matched_name"`
+	Score          float64   `json:"score"`
+	Decision       string    `json:"decision"`
+	Reason         string    `json:"reason"`
+	CreatedAt      time.Time `json:"created_at"`
+}

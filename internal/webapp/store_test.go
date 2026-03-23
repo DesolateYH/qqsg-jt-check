@@ -2,7 +2,6 @@ package webapp
 
 import (
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 )
@@ -128,34 +127,23 @@ func TestStoreListPeopleUnchangedDaysAndStatusSort(t *testing.T) {
 	_, _ = s.Add("same_user", "20", "3.png")
 	_, _ = s.Add("changed_user", "30", "4.png")
 	_, _ = s.Add("changed_user", "31", "5.png")
+	_, _ = s.Add("stable_user", "40", "6.png")
+	_, _ = s.Add("stable_user", "40", "7.png")
+	_, _ = s.Add("stable_user", "40", "8.png")
 
-	now := time.Now()
-	s.mu.Lock()
-	for i := range s.records {
-		switch s.records[i].Name {
-		case "first_only":
-			s.records[i].UpdatedAt = now.AddDate(0, 0, -9)
-		case "same_user":
-			s.records[i].UpdatedAt = now.AddDate(0, 0, -8)
-		case "changed_user":
-			if strings.TrimSpace(s.records[i].OCRText) == "30" {
-				s.records[i].UpdatedAt = now.AddDate(0, 0, -9)
-			} else {
-				s.records[i].UpdatedAt = now.AddDate(0, 0, -2)
-			}
-		}
-	}
-	_ = s.saveLocked()
-	s.mu.Unlock()
-
-	filtered := s.ListPeople(ListQuery{SortBy: "name", Order: "asc", UnchangedDay: 7})
+	filtered := s.ListPeople(ListQuery{SortBy: "name", Order: "asc", UnchangedDay: 2})
 	if filtered.Total != 2 {
-		t.Fatalf("expect 2 unchanged people, got %d", filtered.Total)
+		t.Fatalf("expect 2 people unchanged for recent 2 batches, got %d", filtered.Total)
+	}
+
+	filtered3 := s.ListPeople(ListQuery{SortBy: "name", Order: "asc", UnchangedDay: 3})
+	if filtered3.Total != 1 || filtered3.Items[0].Name != "stable_user" {
+		t.Fatalf("expect only stable_user unchanged for recent 3 batches")
 	}
 
 	sorted := s.ListPeople(ListQuery{SortBy: "no_change", Order: "asc"})
-	if sorted.Total != 3 {
-		t.Fatalf("expect 3 people, got %d", sorted.Total)
+	if sorted.Total != 4 {
+		t.Fatalf("expect 4 people, got %d", sorted.Total)
 	}
 	if sorted.Items[0].Name != "first_only" {
 		t.Fatalf("expect first_only first on status asc, got %s", sorted.Items[0].Name)
@@ -217,5 +205,75 @@ func TestStoreUpdateDeleteReset(t *testing.T) {
 	res2 := s.List(ListQuery{Page: 1, PageSize: 20, SortBy: "name", Order: "asc"})
 	if res2.Total != 1 {
 		t.Fatalf("delete result mismatch: %d", res2.Total)
+	}
+}
+
+func TestStoreNameNormalizationAndMerge(t *testing.T) {
+	s := newTestStore(t)
+	r1, err := s.Add("张三丰", "10", "1.png")
+	if err != nil {
+		t.Fatalf("add1 failed: %v", err)
+	}
+	r2, err := s.Add(" 张三丰 ", "11", "2.png")
+	if err != nil {
+		t.Fatalf("add2 failed: %v", err)
+	}
+	if r2.Name != r1.Name || r2.Count != 2 {
+		t.Fatalf("expect normalized alias merged into same person")
+	}
+
+	r3, err := s.Add("张山丰", "12", "3.png")
+	if err != nil {
+		t.Fatalf("add3 failed: %v", err)
+	}
+	if r3.Name != r1.Name || r3.Count != 3 {
+		t.Fatalf("expect high-score similar name merged")
+	}
+}
+
+func TestStoreDifferentSurnameNotAutoMerge(t *testing.T) {
+	s := newTestStore(t)
+	r1, err := s.Add("王小明", "10", "1.png")
+	if err != nil {
+		t.Fatalf("add1 failed: %v", err)
+	}
+	r2, err := s.Add("李小明", "11", "2.png")
+	if err != nil {
+		t.Fatalf("add2 failed: %v", err)
+	}
+	if r1.Name == r2.Name {
+		t.Fatalf("different surname should not auto merge")
+	}
+	if r2.Count != 1 {
+		t.Fatalf("expect independent counter for new person")
+	}
+}
+
+func TestStoreNoChangeSortUsesLatestUpdatedAsSecondary(t *testing.T) {
+	s := newTestStore(t)
+	_, _ = s.Add("王一", "20", "1.png")
+	_, _ = s.Add("王一", "20", "2.png")
+	_, _ = s.Add("赵九", "30", "3.png")
+	_, _ = s.Add("赵九", "30", "4.png")
+
+	now := time.Now()
+	s.mu.Lock()
+	for i := range s.records {
+		switch s.records[i].Name {
+		case "王一":
+			s.records[i].UpdatedAt = now.AddDate(0, 0, -5)
+		case "赵九":
+			s.records[i].UpdatedAt = now.AddDate(0, 0, -1)
+		}
+	}
+	_ = s.saveLocked()
+	s.mu.Unlock()
+
+	res := s.ListPeople(ListQuery{SortBy: "no_change", Order: "asc"})
+	if res.Total != 2 {
+		t.Fatalf("expect 2 people, got %d", res.Total)
+	}
+	if res.Items[0].Name != "赵九" {
+		t.Fatalf("expect newer updated person first, got %s", res.Items[0].Name)
 	}
 }

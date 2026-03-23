@@ -108,6 +108,8 @@ func (a *App) mountAPI(r *gin.Engine) {
 		api.GET("/records", a.handleList)
 		api.GET("/people", a.handlePeople)
 		api.GET("/people/:name/batches", a.handlePersonBatches)
+		api.GET("/aliases", a.handleAliases)
+		api.GET("/merge-audits", a.handleMergeAudits)
 		api.GET("/records/timeline", a.handleTimeline)
 		api.POST("/records/manual", a.handleManualAdd)
 		api.POST("/records/clear", a.handleClearAll)

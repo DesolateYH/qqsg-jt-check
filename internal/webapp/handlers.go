@@ -289,6 +289,31 @@ func (a *App) handlePeople(c *gin.Context) {
 	ok(c, a.store.ListPeople(query))
 }
 
+func (a *App) handleAliases(c *gin.Context) {
+	name := strings.TrimSpace(c.Query("name"))
+	fuzzy := strings.ToLower(c.DefaultQuery("fuzzy", "false")) == "true"
+	limit := parseInt(c, "limit", 100)
+	all := a.store.ListAliases(name, fuzzy, 0)
+	items := all
+	if limit > 0 && len(items) > limit {
+		items = items[:limit]
+	}
+	ok(c, gin.H{
+		"total": len(all),
+		"items": items,
+	})
+}
+
+func (a *App) handleMergeAudits(c *gin.Context) {
+	name := strings.TrimSpace(c.Query("name"))
+	decision := strings.TrimSpace(c.Query("decision"))
+	fuzzy := strings.ToLower(c.DefaultQuery("fuzzy", "false")) == "true"
+	limit := parseInt(c, "limit", 100)
+	ok(c, gin.H{
+		"items": a.store.ListMergeAudits(name, decision, fuzzy, limit),
+	})
+}
+
 func (a *App) handlePersonBatches(c *gin.Context) {
 	name := strings.TrimSpace(c.Param("name"))
 	if name == "" {
