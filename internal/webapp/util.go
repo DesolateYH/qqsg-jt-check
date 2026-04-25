@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"qqsg-jt-check/internal/model"
 )
 
 type ParsedRecord struct {
@@ -108,8 +110,9 @@ func ParseOCRRecordsWithBoxes(items []OCRItem) []ParsedRecord {
 		if nameConfN > 0 {
 			confAvg = nameConf / float64(nameConfN)
 		}
+		cleanedName := model.CleanName(name)
 		results = append(results, ParsedRecord{
-			Name:            name,
+			Name:            cleanedName,
 			Count:           row[countIdx].text,
 			NameBox:         nameBox,
 			CountBox:        row[countIdx].box,
@@ -203,7 +206,7 @@ func ParseOCRRecords(text string) []ParsedRecord {
 				continue
 			}
 			results = append(results, ParsedRecord{
-				Name:  name,
+				Name:  model.CleanName(name),
 				Count: count,
 			})
 		}

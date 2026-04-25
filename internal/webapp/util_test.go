@@ -50,6 +50,40 @@ func mkRect(x1, y1, x2, y2 float64) [][]float64 {
 	return [][]float64{{x1, y1}, {x2, y1}, {x2, y2}, {x1, y2}}
 }
 
+func TestParseOCRRecordsWithBoxes_AppliesCleanName(t *testing.T) {
+	items := []OCRItem{
+		{Text: "《嫣然", Confidence: 0.95, Box: mkRect(50, 40, 200, 60)},
+		{Text: "40", Confidence: 0.92, Box: mkRect(400, 40, 450, 60)},
+		{Text: "i琴师i", Confidence: 0.88, Box: mkRect(50, 100, 200, 120)},
+		{Text: "33", Confidence: 0.97, Box: mkRect(400, 100, 450, 120)},
+	}
+	got := ParseOCRRecordsWithBoxes(items)
+	want := []struct{ Name, Count string }{
+		{"嫣然", "40"},
+		{"琴师", "33"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %d records, want %d", len(got), len(want))
+	}
+	for i, w := range want {
+		if got[i].Name != w.Name || got[i].Count != w.Count {
+			t.Errorf("row %d: got (%q,%q), want (%q,%q)", i, got[i].Name, got[i].Count, w.Name, w.Count)
+		}
+	}
+}
+
+func TestParseOCRRecords_AppliesCleanName(t *testing.T) {
+	text := "《嫣然 40\ni琴师i 33\n"
+	got := ParseOCRRecords(text)
+	want := []ParsedRecord{
+		{Name: "嫣然", Count: "40"},
+		{Name: "琴师", Count: "33"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
 func TestParseOCRRecords(t *testing.T) {
 	cases := []struct {
 		name string
@@ -60,8 +94,8 @@ func TestParseOCRRecords(t *testing.T) {
 			name: "Normal case",
 			text: "《嫣然 23 _青柠味 22",
 			want: []ParsedRecord{
-				{Name: "《嫣然", Count: "23"},
-				{Name: "_青柠味", Count: "22"},
+				{Name: "嫣然", Count: "23"},
+				{Name: "青柠味", Count: "22"},
 			},
 		},
 		{
@@ -76,7 +110,7 @@ func TestParseOCRRecords(t *testing.T) {
 			text: "User123你好 5 _name_ 6 a.b 7",
 			want: []ParsedRecord{
 				{Name: "User123你好", Count: "5"},
-				{Name: "_name_", Count: "6"},
+				{Name: "name", Count: "6"},
 				{Name: "a.b", Count: "7"},
 			},
 		},
