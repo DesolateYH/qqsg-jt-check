@@ -26,7 +26,7 @@ func TestCleanName(t *testing.T) {
 		{"all_decoration_falls_back", "、《》…", "、《》…"},
 		{"all_kana_falls_back", "メへ", "メへ"},
 		{"trims_leading_underscore", "_琴师_", "琴师"},
-		{"strips_3plus_tail_no_keep_unchanged", "001琴师100", "001琴师100"},
+		{"keeps_3plus_tail_unchanged", "001琴师100", "001琴师100"},
 		{"strips_only_one_side_when_other_is_long", "001琴师i", "001琴师"},
 	}
 	for _, c := range cases {
@@ -45,6 +45,7 @@ func TestCleanName_Idempotent(t *testing.T) {
 		"北海怪兽i", "指尖谈柔情0", "…茉婚|", "自由大徒、",
 		"伟伟4188", "AlwAys小艾", "Mumahaha", "三国high爷",
 		"每月冲一万", "", "、《》…", "メへ", "001琴师i",
+		"_琴师_", "001琴师100",
 	}
 	for _, in := range inputs {
 		once := CleanName(in)

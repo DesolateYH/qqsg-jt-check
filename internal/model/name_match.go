@@ -128,6 +128,9 @@ func MinInt(a, b, c int) int {
 
 // decorationRunes are characters always stripped from player names regardless
 // of position — typically OCR-introduced ornaments or kaomoji punctuation.
+// Note: '·' (U+00B7) and '•' (U+2022) are intentionally duplicated here
+// and in ShouldDropRune so CleanName callers that bypass NormalizeName still
+// strip them.
 var decorationRunes = map[rune]bool{
 	'、': true, '《': true, '》': true, '「': true, '」': true,
 	'『': true, '』': true, '【': true, '】': true, '〈': true, '〉': true,
