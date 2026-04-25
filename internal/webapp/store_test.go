@@ -380,3 +380,34 @@ func TestResolveCanonical_OldNameMatchesNew(t *testing.T) {
 		t.Fatalf("new record canonical = %q, want %q (auto-merge to old canonical)", added.Name, "《嫣然")
 	}
 }
+
+func TestReloadDoesNotAccumulateAliases(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "records.json")
+	s := NewStore(path)
+	if err := s.Load(); err != nil {
+		t.Fatalf("first load: %v", err)
+	}
+
+	// Add a record so an alias is created.
+	if _, err := s.Add("张三", "10", "/tmp/a.png"); err != nil {
+		t.Fatalf("add: %v", err)
+	}
+
+	beforeReload := len(s.aliases)
+	if beforeReload == 0 {
+		t.Fatalf("expected at least one alias after Add, got 0")
+	}
+
+	// Reload the store from the same file twice. s.aliases must not
+	// double on each Reload — the explicit reset at the top of Load()
+	// guards against the accumulation bug fixed in commit 39c3bc9.
+	for i := 0; i < 3; i++ {
+		if err := s.Reload(); err != nil {
+			t.Fatalf("reload %d: %v", i, err)
+		}
+		if got := len(s.aliases); got != beforeReload {
+			t.Fatalf("reload %d: alias count = %d, want %d (accumulation regression)", i, got, beforeReload)
+		}
+	}
+}
