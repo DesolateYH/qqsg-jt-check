@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -154,11 +153,11 @@ func (a *App) handleUploadOCR(c *gin.Context) {
 		isNoise := false
 		if name == "" {
 			name = "unknown"
-		} else if regexp.MustCompile(`^\d+$`).MatchString(name) {
+		} else if digitOnlyRe.MatchString(name) {
 			isNoise = true
 		} else if utf8.RuneCountInString(name) <= 1 {
 			isNoise = true
-		} else if regexp.MustCompile(`^[_\-\.、，。；！？\s®]+$`).MatchString(name) {
+		} else if punctNameRe.MatchString(name) {
 			isNoise = true
 		}
 
@@ -216,7 +215,7 @@ func (a *App) handleOCR(c *gin.Context) {
 
 		var last Record
 		for _, row := range result.Rows {
-			name := strings.TrimSpace(row.Name)
+			name := model.CleanName(strings.TrimSpace(row.Name))
 			if name == "" {
 				continue
 			}
@@ -278,11 +277,11 @@ func (a *App) handleOCR(c *gin.Context) {
 		isNoise := false
 		if name == "" {
 			name = "unknown"
-		} else if regexp.MustCompile(`^\d+$`).MatchString(name) {
+		} else if digitOnlyRe.MatchString(name) {
 			isNoise = true
 		} else if utf8.RuneCountInString(name) <= 1 {
 			isNoise = true
-		} else if regexp.MustCompile(`^[_\-\.、，。；！？\s®]+$`).MatchString(name) {
+		} else if punctNameRe.MatchString(name) {
 			// If name is purely symbols/punctuation/noise
 			isNoise = true
 		}
