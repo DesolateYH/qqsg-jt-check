@@ -125,3 +125,101 @@ func MinInt(a, b, c int) int {
 	}
 	return c
 }
+
+// decorationRunes are characters always stripped from player names regardless
+// of position — typically OCR-introduced ornaments or kaomoji punctuation.
+var decorationRunes = map[rune]bool{
+	'、': true, '《': true, '》': true, '「': true, '」': true,
+	'『': true, '』': true, '【': true, '】': true, '〈': true, '〉': true,
+	'…': true, '・': true, '·': true, '•': true, '～': true, '~': true,
+	'|': true, '‖': true, '※': true,
+	'★': true, '☆': true, '◇': true, '◆': true, '○': true, '●': true,
+	'□': true, '■': true, '△': true, '▲': true, '▽': true, '▼': true,
+}
+
+// ocrTailRunes are characters that PaddleOCR commonly mis-reads from noise
+// pixels at the start/end of a name. Stripped only at the boundaries when the
+// name contains Han ideographs.
+var ocrTailRunes = map[rune]bool{
+	'i': true, 'I': true, 'l': true, '1': true, '0': true, 'o': true, 'O': true,
+}
+
+func isHiraganaOrKatakana(r rune) bool {
+	return (r >= 0x3040 && r <= 0x309F) || (r >= 0x30A0 && r <= 0x30FF)
+}
+
+func hasHan(s string) bool {
+	for _, r := range s {
+		if r >= 0x4E00 && r <= 0x9FFF {
+			return true
+		}
+	}
+	return false
+}
+
+// CleanName strips decorative symbols, kana, and short OCR-noise tails from a
+// player name. Idempotent. Returns the trimmed input unchanged when cleaning
+// would produce an empty string (e.g. names made entirely of decoration).
+func CleanName(name string) string {
+	// Step 1: full-width → half-width.
+	var fw strings.Builder
+	fw.Grow(len(name))
+	for _, r := range name {
+		switch {
+		case r == 0x3000:
+			fw.WriteRune(' ')
+		case r >= 0xFF01 && r <= 0xFF5E:
+			fw.WriteRune(r - 0xFEE0)
+		default:
+			fw.WriteRune(r)
+		}
+	}
+	s := strings.TrimSpace(fw.String()) // Step 2
+	if s == "" {
+		return ""
+	}
+	preserved := s
+
+	// Step 3: strip decoration runes + kana anywhere.
+	var sb strings.Builder
+	sb.Grow(len(s))
+	for _, r := range s {
+		if decorationRunes[r] || isHiraganaOrKatakana(r) {
+			continue
+		}
+		sb.WriteRune(r)
+	}
+	s = sb.String()
+
+	// Step 4: trim space + trim leading/trailing _ -.
+	s = strings.TrimSpace(s)
+	s = strings.TrimFunc(s, func(r rune) bool { return r == '_' || r == '-' })
+
+	// Step 5: OCR short-tail stripping when the string contains Han.
+	if hasHan(s) {
+		runes := []rune(s)
+		// Leading run.
+		lead := 0
+		for lead < len(runes) && ocrTailRunes[runes[lead]] {
+			lead++
+		}
+		if lead >= 1 && lead <= 2 {
+			runes = runes[lead:]
+		}
+		// Trailing run, computed against the (possibly already trimmed) prefix.
+		tail := 0
+		for tail < len(runes) && ocrTailRunes[runes[len(runes)-1-tail]] {
+			tail++
+		}
+		if tail >= 1 && tail <= 2 {
+			runes = runes[:len(runes)-tail]
+		}
+		s = string(runes)
+	}
+
+	// Step 6: fallback when cleaning nuked all content.
+	if s == "" {
+		return preserved
+	}
+	return s
+}
