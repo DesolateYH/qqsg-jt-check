@@ -289,18 +289,21 @@ func TestLoadRekeysAliases(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "records.json")
 
-	// Persist a store snapshot whose aliases use a stale NormalizedName
-	// (computed before CleanName was added).
+	// Persist a store snapshot with an *orphan* alias — its CanonicalName
+	// "李四" has no backing Record, so rebuildCounterLocked won't synthesize
+	// a fresh entry for it. This forces the alias loop in Load() to be the
+	// only path that can place the alias into the in-memory index, exposing
+	// any rekey bug.
 	persisted := model.PersistedData{
 		Records: []Record{
-			{ID: "r1", Name: "《嫣然", OCRText: "40", Count: 1,
+			{ID: "r1", Name: "张三", OCRText: "40", Count: 1,
 				CreatedAt: time.Now(), UpdatedAt: time.Now()},
 		},
 		Aliases: []NameAlias{
 			{
-				AliasName:      "《嫣然",
-				NormalizedName: "《嫣然", // stale: pre-CleanName key
-				CanonicalName:  "《嫣然",
+				AliasName:      "《李四",
+				NormalizedName: "《李四", // stale: pre-CleanName key
+				CanonicalName:  "李四",  // no record with this name
 				HitCount:       3,
 				LastScore:      1.0,
 				UpdatedAt:      time.Now(),
@@ -320,20 +323,37 @@ func TestLoadRekeysAliases(t *testing.T) {
 		t.Fatalf("load: %v", err)
 	}
 
-	freshNorm := normalizeName("《嫣然") // expect "嫣然"
+	freshNorm := normalizeName("《李四") // expect "李四"
 	if freshNorm == "" {
 		t.Fatalf("normalizeName empty")
 	}
+	if freshNorm == "《李四" {
+		t.Fatalf("normalizeName did not strip 《; got %q", freshNorm)
+	}
+
+	// The orphan alias must be re-keyed under the fresh norm so future
+	// lookups via NormalizeName hit it.
 	canonical, ok := s.aliasToCanonical[freshNorm]
 	if !ok {
-		t.Fatalf("alias not rekeyed: aliasToCanonical[%q] missing", freshNorm)
+		t.Fatalf("orphan alias not rekeyed: aliasToCanonical[%q] missing; aliasToCanonical=%#v",
+			freshNorm, s.aliasToCanonical)
 	}
-	if canonical != "《嫣然" {
-		t.Fatalf("canonical = %q, want %q", canonical, "《嫣然")
+	if canonical != "李四" {
+		t.Fatalf("canonical = %q, want %q", canonical, "李四")
 	}
-	// Stale key should be gone.
-	if _, ok := s.aliasToCanonical["《嫣然"]; ok {
-		t.Fatalf("stale alias key %q still present", "《嫣然")
+
+	// Stale key must be absent from BOTH maps. This is the assertion that
+	// would fail before the alias-loop fix: rebuildCounterLocked clears
+	// aliasToCanonical but leaves s.aliases populated with the stale key.
+	if _, ok := s.aliasToCanonical["《李四"]; ok {
+		t.Fatalf("stale alias key %q still present in aliasToCanonical", "《李四")
+	}
+	if _, ok := s.aliases["《李四"]; ok {
+		t.Fatalf("stale alias key %q still present in aliases", "《李四")
+	}
+	// Fresh key should also exist in s.aliases.
+	if _, ok := s.aliases[freshNorm]; !ok {
+		t.Fatalf("fresh alias key %q missing from aliases map", freshNorm)
 	}
 }
 

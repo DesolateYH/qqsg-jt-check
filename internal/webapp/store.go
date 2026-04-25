@@ -62,23 +62,34 @@ func (s *Store) Load() error {
 	}
 
 	s.records = storeData.Records
-	s.aliasToCanonical = make(map[string]string, len(storeData.Aliases))
-	s.aliases = make(map[string]NameAlias, len(storeData.Aliases))
+	s.mergeAudits = storeData.MergeAudits
+	// Rebuild nameCounter and the alias index from records first so that the
+	// persisted alias loop below can layer orphan aliases on top without them
+	// being wiped by rebuildCounterLocked.
+	s.rebuildCounterLocked()
+	// Re-key persisted aliases using the current normalizeName so the
+	// in-memory index survives CleanName / NormalizeName upgrades.
+	// Orphan aliases (CanonicalName has no backing record) are preserved here
+	// because rebuildCounterLocked has already run and won't wipe them again.
 	for i := range storeData.Aliases {
 		alias := storeData.Aliases[i]
-		// Recompute key with current NormalizeName so the in-memory index
-		// survives CleanName / NormalizeName upgrades. The persisted
-		// NormalizedName field is treated as a stale cache.
 		freshNorm := normalizeName(alias.AliasName)
 		if freshNorm == "" {
 			continue
 		}
 		alias.NormalizedName = freshNorm
-		s.aliasToCanonical[freshNorm] = alias.CanonicalName
-		s.aliases[freshNorm] = alias
+		// Prefer the persisted entry over the self-alias that rebuildCounterLocked
+		// may have already written for the same norm key.
+		existing, ok := s.aliases[freshNorm]
+		if ok && existing.HitCount >= alias.HitCount {
+			// The record-derived self-alias is already at least as fresh;
+			// just ensure aliasToCanonical is consistent.
+			s.aliasToCanonical[freshNorm] = existing.CanonicalName
+		} else {
+			s.aliasToCanonical[freshNorm] = alias.CanonicalName
+			s.aliases[freshNorm] = alias
+		}
 	}
-	s.mergeAudits = storeData.MergeAudits
-	s.rebuildCounterLocked()
 	s.ensureSelfAliasesLocked()
 	return nil
 }
