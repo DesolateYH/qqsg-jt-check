@@ -20,6 +20,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
+
+	"qqsg-jt-check/internal/model"
 )
 
 type updateReq struct {
@@ -161,7 +163,7 @@ func (a *App) handleUploadOCR(c *gin.Context) {
 		}
 
 		if !isNoise {
-			records = append(records, ParsedRecord{Name: name, Count: count})
+			records = append(records, ParsedRecord{Name: model.CleanName(name), Count: count})
 		}
 	}
 
@@ -286,7 +288,7 @@ func (a *App) handleOCR(c *gin.Context) {
 		}
 
 		if !isNoise {
-			records = append(records, ParsedRecord{Name: name, Count: count})
+			records = append(records, ParsedRecord{Name: model.CleanName(name), Count: count})
 		}
 	}
 
