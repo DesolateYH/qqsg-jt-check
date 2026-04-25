@@ -63,8 +63,14 @@ func (s *Store) Load() error {
 
 	s.records = storeData.Records
 	s.mergeAudits = storeData.MergeAudits
-	// Rebuild nameCounter and the alias index from records first so that the
-	// persisted alias loop below can layer orphan aliases on top without them
+	// Reset s.aliases here so a Reload() after record deletion drops orphan
+	// entries from the previous load. rebuildCounterLocked only resets
+	// aliasToCanonical and nameCounter; its internal callers (Update,
+	// DeleteBatch, etc.) intentionally preserve s.aliases so we can't move
+	// the reset into that helper.
+	s.aliases = make(map[string]NameAlias, len(storeData.Aliases)+len(storeData.Records))
+	// Rebuild nameCounter and the alias index from records first so the
+	// persisted alias loop below can layer orphan aliases on top without
 	// being wiped by rebuildCounterLocked.
 	s.rebuildCounterLocked()
 	// Re-key persisted aliases using the current normalizeName so the
@@ -78,17 +84,11 @@ func (s *Store) Load() error {
 			continue
 		}
 		alias.NormalizedName = freshNorm
-		// Prefer the persisted entry over the self-alias that rebuildCounterLocked
-		// may have already written for the same norm key.
-		existing, ok := s.aliases[freshNorm]
-		if ok && existing.HitCount >= alias.HitCount {
-			// The record-derived self-alias is already at least as fresh;
-			// just ensure aliasToCanonical is consistent.
-			s.aliasToCanonical[freshNorm] = existing.CanonicalName
-		} else {
-			s.aliasToCanonical[freshNorm] = alias.CanonicalName
-			s.aliases[freshNorm] = alias
-		}
+		// Last write wins. For record-backed aliases this gets overwritten
+		// by ensureSelfAliasesLocked below anyway; for orphan aliases we
+		// keep the persisted HitCount/LastScore as canonical state.
+		s.aliasToCanonical[freshNorm] = alias.CanonicalName
+		s.aliases[freshNorm] = alias
 	}
 	s.ensureSelfAliasesLocked()
 	return nil
