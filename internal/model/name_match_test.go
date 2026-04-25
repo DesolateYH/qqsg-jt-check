@@ -66,8 +66,9 @@ func TestNormalizeName_AfterCleanName(t *testing.T) {
 		{"strips_letter_tail_then_lowercase", "i琴师I", "琴师"},
 		{"keeps_4digit_id_with_confusable_map", "伟伟4188", "伟伟4lbb"},
 		{"strips_kana_and_jp_comma", "メ馍、蘿へ", "馍蘿"},
+		{"mixed_case_latin_lowercased_after_clean", "AlwAys小艾", "always小艾"},
 		{"empty_stays_empty", "", ""},
-		{"all_decoration_falls_back_then_normalizes", "、《》…", "、《》…"},
+		{"all_decoration_stays_unchanged", "、《》…", "、《》…"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
