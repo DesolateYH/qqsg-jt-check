@@ -1,5 +1,5 @@
-paddlepaddle
-paddleocr
+paddlepaddle>=3.0.0
+paddleocr>=3.0.0
 fastapi
 uvicorn
 python-multipart

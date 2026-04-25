@@ -24,7 +24,7 @@ func NewOCRClient(endpoint string) *OCRClient {
 	return &OCRClient{
 		Endpoint: endpoint,
 		Client: &http.Client{
-			Timeout: 120 * time.Second,
+			Timeout: 10 * time.Minute,
 		},
 	}
 }
@@ -44,11 +44,27 @@ type OCRResultItem struct {
 
 // Recognize sends image bytes to the OCR server and returns the structured response
 func (c *OCRClient) Recognize(imgData []byte) (*OCRResponse, error) {
-	// Create multipart body
+	return c.postImage(c.Endpoint, imgData, nil)
+}
+
+// RecognizeDigits posts to the /ocr/digits companion endpoint with a digit
+// whitelist. Returns filtered candidates sorted server-side with the best
+// match first. The caller is expected to have cropped the image to a
+// single number region.
+func (c *OCRClient) RecognizeDigits(imgData []byte) (*OCRResponse, error) {
+	endpoint := c.Endpoint
+	if len(endpoint) > 0 && endpoint[len(endpoint)-1] == '/' {
+		endpoint = endpoint[:len(endpoint)-1]
+	}
+	// Swap /ocr for /ocr/digits on the server.
+	endpoint += "/digits"
+	return c.postImage(endpoint, imgData, map[string]string{"whitelist": "0123456789"})
+}
+
+func (c *OCRClient) postImage(endpoint string, imgData []byte, extraFields map[string]string) (*OCRResponse, error) {
 	body := &bytes.Buffer{}
 	writer := multipart.NewWriter(body)
 
-	// Add file field
 	part, err := writer.CreateFormFile("file", "image.png")
 	if err != nil {
 		return nil, fmt.Errorf("create form file error: %w", err)
@@ -56,13 +72,16 @@ func (c *OCRClient) Recognize(imgData []byte) (*OCRResponse, error) {
 	if _, err := io.Copy(part, bytes.NewReader(imgData)); err != nil {
 		return nil, fmt.Errorf("copy file data error: %w", err)
 	}
-
+	for k, v := range extraFields {
+		if err := writer.WriteField(k, v); err != nil {
+			return nil, fmt.Errorf("write form field %s: %w", k, err)
+		}
+	}
 	if err := writer.Close(); err != nil {
 		return nil, fmt.Errorf("close writer error: %w", err)
 	}
 
-	// Send request
-	req, err := http.NewRequest("POST", c.Endpoint, body)
+	req, err := http.NewRequest("POST", endpoint, body)
 	if err != nil {
 		return nil, fmt.Errorf("create request error: %w", err)
 	}
@@ -75,13 +94,26 @@ func (c *OCRClient) Recognize(imgData []byte) (*OCRResponse, error) {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("server returned status: %d", resp.StatusCode)
+		errBody, _ := io.ReadAll(resp.Body)
+		snippet := string(errBody)
+		if len(snippet) > 200 {
+			snippet = snippet[:200]
+		}
+		return nil, fmt.Errorf("server returned status %d: %s", resp.StatusCode, snippet)
 	}
 
-	// Parse response
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read response body error: %w", err)
+	}
+
 	var ocrResp OCRResponse
-	if err := json.NewDecoder(resp.Body).Decode(&ocrResp); err != nil {
-		return nil, fmt.Errorf("decode json error: %w", err)
+	if err := json.Unmarshal(respBody, &ocrResp); err != nil {
+		snippet := string(respBody)
+		if len(snippet) > 200 {
+			snippet = snippet[:200]
+		}
+		return nil, fmt.Errorf("decode json error: %w, response: %s", err, snippet)
 	}
 
 	if ocrResp.Status != "success" {

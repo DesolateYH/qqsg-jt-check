@@ -1,119 +1,207 @@
 package webapp
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
-	"time"
+	"unicode/utf8"
 )
 
 type ParsedRecord struct {
-	Name  string
-	Count string
+	Name            string
+	Count           string
+	NameBox         [][]float64
+	CountBox        [][]float64
+	NameConfidence  float64
+	CountConfidence float64
+}
+
+var digitOnlyRe = regexp.MustCompile(`^\d+$`)
+
+// ParseOCRRecordsWithBoxes uses bounding-box geometry to pair name/count per row.
+// When boxes are available this is more reliable than text-line regex matching
+// because PaddleOCR can interleave cells from different rows.
+func ParseOCRRecordsWithBoxes(items []OCRItem) []ParsedRecord {
+	if len(items) == 0 {
+		return nil
+	}
+	type entry struct {
+		text       string
+		confidence float64
+		box        [][]float64
+		cx, cy     float64
+	}
+	entries := make([]entry, 0, len(items))
+	heights := make([]float64, 0, len(items))
+	for _, it := range items {
+		text := strings.TrimSpace(it.Text)
+		if text == "" {
+			continue
+		}
+		cx, cy, h, ok := boxCenter(it.Box)
+		if !ok {
+			continue
+		}
+		entries = append(entries, entry{
+			text:       text,
+			confidence: it.Confidence,
+			box:        it.Box,
+			cx:         cx,
+			cy:         cy,
+		})
+		heights = append(heights, h)
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].cy < entries[j].cy })
+
+	// Cluster by y proximity using a tolerance proportional to median box height.
+	tol := medianFloat(heights) * 0.6
+	if tol <= 0 {
+		tol = 10
+	}
+	var rows [][]entry
+	current := []entry{entries[0]}
+	for i := 1; i < len(entries); i++ {
+		if entries[i].cy-current[len(current)-1].cy <= tol {
+			current = append(current, entries[i])
+		} else {
+			rows = append(rows, current)
+			current = []entry{entries[i]}
+		}
+	}
+	rows = append(rows, current)
+
+	results := make([]ParsedRecord, 0, len(rows))
+	for _, row := range rows {
+		sort.Slice(row, func(i, j int) bool { return row[i].cx < row[j].cx })
+		// Right-most purely numeric entry is the count; everything left of it is the name.
+		countIdx := -1
+		for i := len(row) - 1; i >= 0; i-- {
+			if digitOnlyRe.MatchString(row[i].text) {
+				countIdx = i
+				break
+			}
+		}
+		if countIdx < 0 {
+			continue
+		}
+		nameParts := make([]string, 0, countIdx)
+		var nameBox [][]float64
+		var nameConf float64
+		var nameConfN int
+		for i := 0; i < countIdx; i++ {
+			nameParts = append(nameParts, row[i].text)
+			if nameBox == nil {
+				nameBox = row[i].box
+			}
+			nameConf += row[i].confidence
+			nameConfN++
+		}
+		name := strings.TrimSpace(strings.Join(nameParts, ""))
+		if !isValidParsedName(name) {
+			continue
+		}
+		confAvg := 0.0
+		if nameConfN > 0 {
+			confAvg = nameConf / float64(nameConfN)
+		}
+		results = append(results, ParsedRecord{
+			Name:            name,
+			Count:           row[countIdx].text,
+			NameBox:         nameBox,
+			CountBox:        row[countIdx].box,
+			NameConfidence:  confAvg,
+			CountConfidence: row[countIdx].confidence,
+		})
+	}
+	return results
+}
+
+func boxCenter(box [][]float64) (cx, cy, height float64, ok bool) {
+	if len(box) < 2 {
+		return 0, 0, 0, false
+	}
+	var minX, minY, maxX, maxY float64
+	first := true
+	for _, pt := range box {
+		if len(pt) < 2 {
+			continue
+		}
+		x, y := pt[0], pt[1]
+		if first {
+			minX, maxX = x, x
+			minY, maxY = y, y
+			first = false
+			continue
+		}
+		if x < minX {
+			minX = x
+		} else if x > maxX {
+			maxX = x
+		}
+		if y < minY {
+			minY = y
+		} else if y > maxY {
+			maxY = y
+		}
+	}
+	if first {
+		return 0, 0, 0, false
+	}
+	return (minX + maxX) / 2, (minY + maxY) / 2, maxY - minY, true
+}
+
+func medianFloat(xs []float64) float64 {
+	if len(xs) == 0 {
+		return 0
+	}
+	sorted := append([]float64(nil), xs...)
+	sort.Float64s(sorted)
+	return sorted[len(sorted)/2]
+}
+
+var punctNameRe = regexp.MustCompile(`^[_\-\.、，。；！？\s®]+$`)
+
+func isValidParsedName(name string) bool {
+	if name == "" {
+		return false
+	}
+	if strings.Contains(name, ":") {
+		return false
+	}
+	if regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`).MatchString(name) {
+		return false
+	}
+	if digitOnlyRe.MatchString(name) {
+		return false
+	}
+	if utf8.RuneCountInString(name) <= 1 {
+		return false
+	}
+	if punctNameRe.MatchString(name) {
+		return false
+	}
+	return true
 }
 
 func ParseOCRRecords(text string) []ParsedRecord {
 	var results []ParsedRecord
 
-	// Normalize spaces
 	text = strings.ReplaceAll(text, "\r", "\n")
 
-	// Regex to find Name followed by Number
-	// Assuming Name doesn't start with digits, but can contain them?
-	// Common format: "Name 123" or "Name 123 Name 456"
-	// Let's try to match (Name) (Space) (Number)
-	// Name can be anything except pure digits.
-	// Number is digits.
-
-	// A more robust regex:
-	// ([^\d\s]+[\p{Han}\w\p{P}]*)\s+(\d+)
-	// Or simply split by whitespace and look for number tokens.
-	// If a token is a number, the previous token(s) might be the name.
-
-	// Strategy: Tokenize by whitespace.
-	// Iterate tokens. If token is number, previous token is name.
-	// If multiple names before number? e.g. "My Name 123" -> Name="My Name"?
-	// This is risky.
-	// Let's assume names don't contain spaces for now, or use the regex approach.
-	// The user input example: "《嫣然 23 _青柠味 22"
-	// "《嫣然" is name, "23" is count.
-	// "_青柠味" is name, "22" is count.
-	// So (Name) (Number) seems consistent.
-
-	// Updated regex to capture names with punctuation and more characters
-	// The pattern matches:
-	// 1. One or more non-whitespace, non-digit characters (for the name)
-	// 2. One or more whitespace characters
-	// 3. One or more digits (for the count)
-	// This assumes the name ends before the whitespace that precedes the number.
 	re := regexp.MustCompile(`([^\s]+)\s+(\d+)`)
 	matches := re.FindAllStringSubmatch(text, -1)
-
-	// Regex to identify timestamps to exclude
-	// e.g., 2026-03-10 23:14:18
-	timeRe := regexp.MustCompile(`\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}`)
 
 	for _, match := range matches {
 		if len(match) == 3 {
 			name := strings.TrimSpace(match[1])
 			count := strings.TrimSpace(match[2])
-
-			// Filter out if name is part of a timestamp
-			if timeRe.MatchString(name) || strings.Contains(name, ":") {
-				// Timestamps often contain colons, names usually don't (unless weird names)
-				// If name looks like a time part "23:14:18", skip it.
-				if strings.Count(name, ":") >= 1 {
-					continue
-				}
-				// If name is date part "2026-03-10", skip it.
-				if regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`).MatchString(name) {
-					continue
-				}
+			if !isValidParsedName(name) {
+				continue
 			}
-
-			// Filter out common noise
-			// We relax the filter to allow more names
-
-			// Format name: keep only valid characters (Chinese, alphanumeric, common punctuation)
-			// Prefer Chinese characters for name
-
-			// Strategy:
-			// 1. Extract all Chinese characters
-			// 2. If Chinese exists, use it as the primary name
-			// 3. If no Chinese, use the original name (fallback)
-
-			var chineseBuilder strings.Builder
-			for _, r := range name {
-				if r >= 0x4e00 && r <= 0x9fff {
-					chineseBuilder.WriteRune(r)
-				}
-			}
-			chineseName := chineseBuilder.String()
-
-			if chineseName != "" {
-				name = chineseName
-			} else {
-				// Fallback to original logic if no Chinese found
-				if len(name) < 2 {
-					// Check if it contains at least one non-punctuation char
-					hasContent := false
-					for _, r := range name {
-						if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r > 127 {
-							hasContent = true
-							break
-						}
-					}
-					if !hasContent {
-						continue
-					}
-				}
-			}
-
-			// Remove trailing digits from name if it looks like a merged number?
-			// No, users might have numbers in names.
-
 			results = append(results, ParsedRecord{
 				Name:  name,
 				Count: count,
@@ -130,12 +218,6 @@ func isChinese(str string) bool {
 		}
 	}
 	return false
-}
-
-func newID() string {
-	var b [6]byte
-	_, _ = rand.Read(b[:])
-	return time.Now().Format("20060102150405.000000000") + "-" + hex.EncodeToString(b[:])
 }
 
 func intToString(v int) string {

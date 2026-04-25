@@ -6,10 +6,11 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"qqsg-jt-check/internal/model"
 )
 
 type Store struct {
@@ -20,12 +21,6 @@ type Store struct {
 	aliasToCanonical map[string]string
 	aliases          map[string]NameAlias
 	mergeAudits      []MergeAudit
-}
-
-type persistedStore struct {
-	Records     []Record     `json:"records"`
-	Aliases     []NameAlias  `json:"aliases,omitempty"`
-	MergeAudits []MergeAudit `json:"merge_audits,omitempty"`
 }
 
 func NewStore(filePath string) *Store {
@@ -51,7 +46,7 @@ func (s *Store) Load() error {
 		return err
 	}
 
-	storeData := persistedStore{
+	storeData := model.PersistedData{
 		Records:     make([]Record, 0, 128),
 		Aliases:     make([]NameAlias, 0, 128),
 		MergeAudits: make([]MergeAudit, 0, 128),
@@ -107,7 +102,7 @@ func (s *Store) Add(name, ocrText, screenshotPath string, customTime ...time.Tim
 	s.nameCounter[name] = current
 
 	record := Record{
-		ID:             newID(),
+		ID:             model.NewID(),
 		Name:           name,
 		OCRText:        ocrText,
 		ScreenshotPath: screenshotPath,
@@ -120,7 +115,7 @@ func (s *Store) Add(name, ocrText, screenshotPath string, customTime ...time.Tim
 		reason = "new_name"
 	}
 	s.appendAuditLocked(MergeAudit{
-		ID:             newID(),
+		ID:             model.NewID(),
 		CandidateName:  rawName,
 		NormalizedName: normalizeName(rawName),
 		MatchedName:    matchedName,
@@ -142,7 +137,7 @@ func (s *Store) List(q ListQuery) ListResult {
 	filtered := make([]Record, 0, len(s.records))
 	for i := range s.records {
 		r := s.records[i]
-		if !matchName(r.Name, q.Name, q.Fuzzy) {
+		if !model.MatchName(r.Name, q.Name, q.Fuzzy) {
 			continue
 		}
 		if q.UnchangedDay > 0 && !s.isUnchangedLocked(r, q.UnchangedDay) {
@@ -151,7 +146,7 @@ func (s *Store) List(q ListQuery) ListResult {
 		filtered = append(filtered, r)
 	}
 
-	sortRecords(filtered, q.SortBy, q.Order)
+	model.SortRecords(filtered, q.SortBy, q.Order)
 
 	total := len(filtered)
 	if q.PageSize <= 0 {
@@ -186,7 +181,7 @@ func (s *Store) Timeline(name string, fuzzy bool) TimelineResult {
 	items := make([]Record, 0, 64)
 	for i := range s.records {
 		r := s.records[i]
-		if matchName(r.Name, name, fuzzy) {
+		if model.MatchName(r.Name, name, fuzzy) {
 			items = append(items, r)
 		}
 	}
@@ -216,7 +211,7 @@ func (s *Store) ListPeople(q ListQuery) PersonListResult {
 	grouped := make(map[string][]Record, 256)
 	for i := range s.records {
 		r := s.records[i]
-		if !matchName(r.Name, q.Name, q.Fuzzy) {
+		if !model.MatchName(r.Name, q.Name, q.Fuzzy) {
 			continue
 		}
 		grouped[r.Name] = append(grouped[r.Name], r)
@@ -233,40 +228,25 @@ func (s *Store) ListPeople(q ListQuery) PersonListResult {
 			previous = strings.TrimSpace(records[1].OCRText)
 		}
 		current := strings.TrimSpace(latest.OCRText)
-		if q.UnchangedDay > 0 && !hasUnchangedRecentBatches(records, q.UnchangedDay) {
+		if q.UnchangedDay > 0 && !model.HasUnchangedRecentBatches(records, q.UnchangedDay) {
 			continue
 		}
 		items = append(items, PersonSummary{
-			Name:          name,
-			CurrentBatch:  current,
-			PreviousBatch: previous,
-			NoChange:      previous != "" && current == previous,
-			LastUpdated:   latest.UpdatedAt,
-			BatchTotal:    len(records),
+			Name:            name,
+			CurrentBatch:    current,
+			PreviousBatch:   previous,
+			NoChange:        previous != "" && current == previous,
+			UnchangedStreak: model.CalcUnchangedStreak(records),
+			LastUpdated:     latest.UpdatedAt,
+			BatchTotal:      len(records),
 		})
 	}
 
-	sortPeople(items, q.SortBy, q.Order)
+	model.SortPeople(items, q.SortBy, q.Order)
 	return PersonListResult{
 		Total: len(items),
 		Items: items,
 	}
-}
-
-func hasUnchangedRecentBatches(records []Record, required int) bool {
-	if required <= 0 {
-		return true
-	}
-	if len(records) < required {
-		return false
-	}
-	base := strings.TrimSpace(records[0].OCRText)
-	for i := 1; i < required; i++ {
-		if strings.TrimSpace(records[i].OCRText) != base {
-			return false
-		}
-	}
-	return true
 }
 
 func (s *Store) ListPersonBatches(name string, fuzzy bool) PersonBatchResult {
@@ -276,7 +256,7 @@ func (s *Store) ListPersonBatches(name string, fuzzy bool) PersonBatchResult {
 	items := make([]PersonBatch, 0, 64)
 	for i := range s.records {
 		r := s.records[i]
-		if !matchName(r.Name, name, fuzzy) {
+		if !model.MatchName(r.Name, name, fuzzy) {
 			continue
 		}
 		items = append(items, PersonBatch{
@@ -396,6 +376,83 @@ func (s *Store) ClearAll() error {
 	return s.saveLocked()
 }
 
+func (s *Store) DeleteByBatchCount(batchCount int) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	next := make([]Record, 0, len(s.records))
+	deleted := 0
+	for i := range s.records {
+		if s.records[i].Count == batchCount {
+			deleted++
+			continue
+		}
+		next = append(next, s.records[i])
+	}
+	s.records = next
+	s.rebuildCounterLocked()
+	if err := s.saveLocked(); err != nil {
+		return 0, err
+	}
+	return deleted, nil
+}
+
+// MatchKnownName returns a canonical name from the existing roster if a fuzzy
+// match scores >= minScore; otherwise returns the input unchanged. Used as a
+// pre-pass before Store.Add to snap OCR results with character-level errors
+// onto names we've already seen. minScore should be set conservatively
+// (recommended 0.85) to avoid merging distinct players with similar IDs.
+func (s *Store) MatchKnownName(name string, minScore float64) string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return name
+	}
+	norm := normalizeName(trimmed)
+	if norm == "" {
+		return name
+	}
+	// Exact normalized match via the alias map is always the best hit.
+	if canonical, ok := s.aliasToCanonical[norm]; ok && canonical != "" {
+		return canonical
+	}
+	bestName := ""
+	bestScore := 0.0
+	for candidate := range s.nameCounter {
+		c := strings.TrimSpace(candidate)
+		if c == "" {
+			continue
+		}
+		score := scoreName(norm, normalizeName(c))
+		if score > bestScore {
+			bestScore = score
+			bestName = c
+		}
+	}
+	if bestScore >= minScore && bestName != "" {
+		return bestName
+	}
+	return name
+}
+
+// DistinctBatchCounts returns all distinct Count values across all records, sorted ascending.
+func (s *Store) DistinctBatchCounts() []int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	seen := make(map[int]struct{}, 32)
+	for i := range s.records {
+		seen[s.records[i].Count] = struct{}{}
+	}
+	counts := make([]int, 0, len(seen))
+	for c := range seen {
+		counts = append(counts, c)
+	}
+	sort.Ints(counts)
+	return counts
+}
+
 func (s *Store) ExportCSV(ids []string) string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -442,7 +499,7 @@ func (s *Store) ListAliases(name string, fuzzy bool, limit int) []NameAlias {
 		if target == "" {
 			target = alias.AliasName
 		}
-		if !matchName(target, name, fuzzy) {
+		if !model.MatchName(target, name, fuzzy) {
 			continue
 		}
 		items = append(items, alias)
@@ -474,7 +531,7 @@ func (s *Store) ListMergeAudits(name, decision string, fuzzy bool, limit int) []
 			continue
 		}
 		if name != "" {
-			if !matchName(audit.CandidateName, name, fuzzy) && !matchName(audit.MatchedName, name, fuzzy) {
+			if !model.MatchName(audit.CandidateName, name, fuzzy) && !model.MatchName(audit.MatchedName, name, fuzzy) {
 				continue
 			}
 		}
@@ -484,6 +541,20 @@ func (s *Store) ListMergeAudits(name, decision string, fuzzy bool, limit int) []
 		}
 	}
 	return items
+}
+
+func (s *Store) ExportPersistedData() model.PersistedData {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	aliases := make([]NameAlias, 0, len(s.aliases))
+	for _, a := range s.aliases {
+		aliases = append(aliases, a)
+	}
+	return model.PersistedData{
+		Records:     append([]Record(nil), s.records...),
+		Aliases:     aliases,
+		MergeAudits: append([]MergeAudit(nil), s.mergeAudits...),
+	}
 }
 
 func (s *Store) saveLocked() error {
@@ -497,7 +568,7 @@ func (s *Store) saveLocked() error {
 	sort.SliceStable(aliases, func(i, j int) bool {
 		return aliases[i].NormalizedName < aliases[j].NormalizedName
 	})
-	data := persistedStore{
+	data := model.PersistedData{
 		Records:     s.records,
 		Aliases:     aliases,
 		MergeAudits: s.mergeAudits,
@@ -566,7 +637,7 @@ func (s *Store) resolveCanonicalNameLocked(rawName string) (string, string, floa
 		}
 	}
 
-	if bestScore >= 0.90 && bestName != "" {
+	if bestScore >= 0.96 && bestName != "" {
 		s.upsertAliasLocked(name, bestName, bestScore)
 		return bestName, "auto_merge", bestScore, bestName, "score_high"
 	}
@@ -632,214 +703,4 @@ func (s *Store) isUnchangedLocked(target Record, day int) bool {
 		}
 	}
 	return true
-}
-
-func matchName(name, q string, fuzzy bool) bool {
-	if q == "" {
-		return true
-	}
-	if fuzzy {
-		return strings.Contains(strings.ToLower(name), strings.ToLower(q))
-	}
-	return name == q
-}
-
-func sortRecords(items []Record, sortBy, order string) {
-	asc := strings.ToLower(order) != "desc"
-	switch sortBy {
-	case "name":
-		sort.SliceStable(items, func(i, j int) bool {
-			if asc {
-				return items[i].Name < items[j].Name
-			}
-			return items[i].Name > items[j].Name
-		})
-	case "ocr_text":
-		sort.SliceStable(items, func(i, j int) bool {
-			leftNum, leftOK := tryParseInt(items[i].OCRText)
-			rightNum, rightOK := tryParseInt(items[j].OCRText)
-			if leftOK && rightOK && leftNum != rightNum {
-				if asc {
-					return leftNum < rightNum
-				}
-				return leftNum > rightNum
-			}
-			if items[i].OCRText == items[j].OCRText {
-				if asc {
-					return items[i].Name < items[j].Name
-				}
-				return items[i].Name > items[j].Name
-			}
-			if asc {
-				return items[i].OCRText < items[j].OCRText
-			}
-			return items[i].OCRText > items[j].OCRText
-		})
-	case "created_at":
-		sort.SliceStable(items, func(i, j int) bool {
-			if items[i].CreatedAt.Equal(items[j].CreatedAt) {
-				if asc {
-					return items[i].Name < items[j].Name
-				}
-				return items[i].Name > items[j].Name
-			}
-			if asc {
-				return items[i].CreatedAt.Before(items[j].CreatedAt)
-			}
-			return items[i].CreatedAt.After(items[j].CreatedAt)
-		})
-	case "updated_at":
-		sort.SliceStable(items, func(i, j int) bool {
-			if items[i].UpdatedAt.Equal(items[j].UpdatedAt) {
-				if asc {
-					return items[i].Name < items[j].Name
-				}
-				return items[i].Name > items[j].Name
-			}
-			if asc {
-				return items[i].UpdatedAt.Before(items[j].UpdatedAt)
-			}
-			return items[i].UpdatedAt.After(items[j].UpdatedAt)
-		})
-	default:
-		sort.SliceStable(items, func(i, j int) bool {
-			if items[i].Count == items[j].Count {
-				if asc {
-					return items[i].Name < items[j].Name
-				}
-				return items[i].Name > items[j].Name
-			}
-			if asc {
-				return items[i].Count < items[j].Count
-			}
-			return items[i].Count > items[j].Count
-		})
-	}
-}
-
-func tryParseInt(s string) (int, bool) {
-	val, err := strconv.Atoi(strings.TrimSpace(s))
-	if err != nil {
-		return 0, false
-	}
-	return val, true
-}
-
-func sortPeople(items []PersonSummary, sortBy, order string) {
-	asc := strings.ToLower(order) != "desc"
-	switch sortBy {
-	case "name":
-		sort.SliceStable(items, func(i, j int) bool {
-			if asc {
-				return items[i].Name < items[j].Name
-			}
-			return items[i].Name > items[j].Name
-		})
-	case "current_batch":
-		sort.SliceStable(items, func(i, j int) bool {
-			li, lok := tryParseInt(items[i].CurrentBatch)
-			ri, rok := tryParseInt(items[j].CurrentBatch)
-			if lok && rok && li != ri {
-				if asc {
-					return li < ri
-				}
-				return li > ri
-			}
-			if asc {
-				return items[i].CurrentBatch < items[j].CurrentBatch
-			}
-			return items[i].CurrentBatch > items[j].CurrentBatch
-		})
-	case "previous_batch":
-		sort.SliceStable(items, func(i, j int) bool {
-			li, lok := tryParseInt(items[i].PreviousBatch)
-			ri, rok := tryParseInt(items[j].PreviousBatch)
-			if lok && rok && li != ri {
-				if asc {
-					return li < ri
-				}
-				return li > ri
-			}
-			if asc {
-				return items[i].PreviousBatch < items[j].PreviousBatch
-			}
-			return items[i].PreviousBatch > items[j].PreviousBatch
-		})
-	case "last_updated":
-		sort.SliceStable(items, func(i, j int) bool {
-			if items[i].LastUpdated.Equal(items[j].LastUpdated) {
-				if asc {
-					return items[i].Name < items[j].Name
-				}
-				return items[i].Name > items[j].Name
-			}
-			if asc {
-				return items[i].LastUpdated.Before(items[j].LastUpdated)
-			}
-			return items[i].LastUpdated.After(items[j].LastUpdated)
-		})
-	case "no_change":
-		sort.SliceStable(items, func(i, j int) bool {
-			leftRank := personStatusRank(items[i])
-			rightRank := personStatusRank(items[j])
-			if leftRank == rightRank {
-				if !items[i].LastUpdated.Equal(items[j].LastUpdated) {
-					return items[i].LastUpdated.After(items[j].LastUpdated)
-				}
-				if asc {
-					return items[i].Name < items[j].Name
-				}
-				return items[i].Name > items[j].Name
-			}
-			if asc {
-				return leftRank < rightRank
-			}
-			return leftRank > rightRank
-		})
-	default:
-		sort.SliceStable(items, func(i, j int) bool {
-			if items[i].BatchTotal == items[j].BatchTotal {
-				if asc {
-					return items[i].Name < items[j].Name
-				}
-				return items[i].Name > items[j].Name
-			}
-			if asc {
-				return items[i].BatchTotal < items[j].BatchTotal
-			}
-			return items[i].BatchTotal > items[j].BatchTotal
-		})
-	}
-}
-
-func calcLastChangeAt(records []Record) time.Time {
-	if len(records) == 0 {
-		return time.Time{}
-	}
-	asc := make([]Record, len(records))
-	copy(asc, records)
-	sort.SliceStable(asc, func(i, j int) bool {
-		return asc[i].UpdatedAt.Before(asc[j].UpdatedAt)
-	})
-
-	lastChangeAt := asc[0].UpdatedAt
-	prev := strings.TrimSpace(asc[0].OCRText)
-	for i := 1; i < len(asc); i++ {
-		current := strings.TrimSpace(asc[i].OCRText)
-		if current != prev {
-			lastChangeAt = asc[i].UpdatedAt
-			prev = current
-		}
-	}
-	return lastChangeAt
-}
-
-func personStatusRank(item PersonSummary) int {
-	if item.PreviousBatch == "" {
-		return 0
-	}
-	if item.NoChange {
-		return 1
-	}
-	return 2
 }

@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/fsnotify/fsnotify"
 	"github.com/gin-gonic/gin"
@@ -25,6 +26,8 @@ type App struct {
 	ocr        OCRRecognizer
 	screenshot ScreenshotCapturer
 	dataPath   string
+	pusher     *Pusher
+	pushCh     chan struct{}
 }
 
 type OCRRecognizer interface {
@@ -43,16 +46,20 @@ func Run() error {
 	dataPath := filepath.Join(baseDir, "data", "records.json")
 	imageDir := filepath.Join(baseDir, "data", "screenshots")
 
+	store := NewStore(dataPath)
 	app := &App{
-		store:      NewStore(dataPath),
+		store:      store,
 		ocr:        NewOCRService(os.Getenv("OCR_LANG")),
 		screenshot: NewScreenshotService(imageDir),
 		dataPath:   dataPath,
+		pusher:     NewPusher(os.Getenv("REMOTE_URL"), os.Getenv("REMOTE_API_KEY"), store),
+		pushCh:     make(chan struct{}, 1),
 	}
 	if err := app.store.Load(); err != nil {
 		return err
 	}
 	go app.watchDataFile()
+	go app.pushLoop()
 
 	gin.SetMode(gin.ReleaseMode)
 	router := gin.New()
@@ -113,10 +120,16 @@ func (a *App) mountAPI(r *gin.Engine) {
 		api.GET("/records/timeline", a.handleTimeline)
 		api.POST("/records/manual", a.handleManualAdd)
 		api.POST("/records/clear", a.handleClearAll)
+		api.POST("/records/clear-batch", a.handleClearBatch)
+		api.GET("/records/batch-counts", a.handleBatchCounts)
 		api.PUT("/records/:id", a.handleUpdate)
 		api.DELETE("/records/batch", a.handleBatchDelete)
 		api.POST("/records/batch/reset", a.handleBatchReset)
 		api.POST("/records/batch/export", a.handleBatchExport)
+		api.POST("/push", a.handleManualPush)
+		api.GET("/gallery", a.handleGallery)
+		api.GET("/image", a.handleServeImage)
+		api.POST("/open-image-dir", a.handleOpenImageDir)
 	}
 }
 
@@ -187,4 +200,54 @@ func fail(c *gin.Context, status, code int, msg string) {
 		Msg:  msg,
 		Data: nil,
 	})
+}
+
+func (a *App) handleManualPush(c *gin.Context) {
+	var req struct {
+		URL    string `json:"url"`
+		APIKey string `json:"api_key"`
+	}
+	_ = c.ShouldBindJSON(&req)
+
+	url := strings.TrimSpace(req.URL)
+	if url != "" {
+		data := a.store.ExportPersistedData()
+		if err := a.pusher.PushTo(url, req.APIKey); err != nil {
+			log.Printf("manual push to %s failed: %v", url, err)
+			AddUILog("推送失败: %v", err)
+			fail(c, http.StatusInternalServerError, 5010, "推送失败: "+err.Error())
+			return
+		}
+		AddUILog("数据已推送到 %s (records=%d)", url, len(data.Records))
+		ok(c, gin.H{"pushed": true, "records": len(data.Records), "aliases": len(data.Aliases)})
+		return
+	}
+
+	if err := a.pusher.Push(); err != nil {
+		log.Printf("manual push failed: %v", err)
+		fail(c, http.StatusInternalServerError, 5010, "推送失败: "+err.Error())
+		return
+	}
+	ok(c, gin.H{"pushed": true})
+}
+
+func (a *App) triggerPush() {
+	select {
+	case a.pushCh <- struct{}{}:
+	default:
+	}
+}
+
+func (a *App) pushLoop() {
+	var timer *time.Timer
+	for range a.pushCh {
+		if timer != nil {
+			timer.Stop()
+		}
+		timer = time.AfterFunc(3*time.Second, func() {
+			if err := a.pusher.Push(); err != nil {
+				log.Printf("auto push failed: %v", err)
+			}
+		})
+	}
 }

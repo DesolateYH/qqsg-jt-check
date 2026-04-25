@@ -19,7 +19,9 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 
 	_ "image/jpeg"
 
@@ -31,6 +33,29 @@ import (
 	hook "github.com/robotn/gohook"
 	xdraw "golang.org/x/image/draw"
 )
+
+var (
+	ocrMu      sync.Mutex
+	ocrStarted bool
+)
+
+func ensureOCRServer() error {
+	ocrMu.Lock()
+	defer ocrMu.Unlock()
+	if ocrStarted {
+		conn, err := net.DialTimeout("tcp", "127.0.0.1:8000", 1*time.Second)
+		if err == nil {
+			conn.Close()
+			return nil
+		}
+		ocrStarted = false
+	}
+	err := startOCRServer()
+	if err == nil {
+		ocrStarted = true
+	}
+	return err
+}
 
 func containsHan(s string) bool {
 	for _, r := range s {
@@ -134,6 +159,16 @@ const (
 func main() {
 	webapp.HookStdLogger()
 	webapp.SetLegacyCaptureFunc(captureLegacyForWeb)
+
+	// Asynchronously check and start OCR server - don't block web server startup
+	go func() {
+		webapp.AddUILog("正在检查 OCR 服务状态...")
+		if err := ensureOCRServer(); err != nil {
+			webapp.AddUILog("OCR 服务自动启动失败: %v", err)
+			log.Printf("OCR server auto-start failed: %v", err)
+		}
+	}()
+
 	if err := webapp.Run(); err != nil {
 		log.Fatalf("启动失败: %v", err)
 	}
@@ -196,6 +231,18 @@ func readLegacyOCRRows(csvPath string) ([]webapp.LegacyRow, error) {
 		if name == "" {
 			continue
 		}
+
+		// Apply the same noise filters as performOCR
+		if regexp.MustCompile(`^\d+$`).MatchString(name) {
+			continue
+		}
+		if utf8.RuneCountInString(name) <= 1 {
+			continue
+		}
+		if regexp.MustCompile(`^[_\-\.、，。；！？\s®]+$`).MatchString(name) {
+			continue
+		}
+
 		rows = append(rows, webapp.LegacyRow{
 			Name:   name,
 			Number: number,
@@ -898,7 +945,7 @@ func performOCR(img image.Image, width int) {
 	fmt.Println("Sending image to OCR server...")
 
 	// Ensure server is running
-	if err := startOCRServer(); err != nil {
+	if err := ensureOCRServer(); err != nil {
 		log.Printf("OCR: Warning: Could not verify/start OCR server: %v", err)
 		webapp.AddUILog("OCR服务检查告警：%v", err)
 	}
@@ -1052,17 +1099,35 @@ func performOCR(img image.Image, width int) {
 
 	count := 0
 	for _, r := range rows {
+		name := strings.TrimSpace(r.Name)
 		// Filter empty rows if any
-		if r.Name == "" && r.Number == "" {
+		if name == "" && r.Number == "" {
 			continue
 		}
+
+		// Filter out common noise
+		// 1. If name is purely digits, it's noise
+		if regexp.MustCompile(`^\d+$`).MatchString(name) {
+			continue
+		}
+
+		// 2. If name is a single character (letter, digit, punctuation, or common OCR noise like '电', '点', '、')
+		if utf8.RuneCountInString(name) <= 1 {
+			continue
+		}
+
+		// 3. If name is purely non-alphanumeric/non-Chinese characters (e.g. "--", "- -", "._", "®")
+		if regexp.MustCompile(`^[_\-\.、，。；！？\s®]+$`).MatchString(name) {
+			continue
+		}
+
 		// Filter out timestamp lines (e.g. "2026-02-11")
-		if (strings.Contains(r.Name, "202") && strings.Count(r.Name, "-") >= 2) ||
+		if (strings.Contains(name, "202") && strings.Count(name, "-") >= 2) ||
 			(strings.Contains(r.Number, "202") && strings.Count(r.Number, "-") >= 2) {
 			continue
 		}
 
-		writer.Write([]string{r.Name, r.Number})
+		writer.Write([]string{name, strings.TrimSpace(r.Number)})
 		count++
 	}
 

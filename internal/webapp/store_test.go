@@ -226,8 +226,11 @@ func TestStoreNameNormalizationAndMerge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("add3 failed: %v", err)
 	}
-	if r3.Name != r1.Name || r3.Count != 3 {
-		t.Fatalf("expect high-score similar name merged")
+	if r3.Name == r1.Name {
+		t.Fatalf("single middle-character diff should not auto merge")
+	}
+	if r3.Count != 1 {
+		t.Fatalf("expect independent counter for distinct person, got %d", r3.Count)
 	}
 }
 

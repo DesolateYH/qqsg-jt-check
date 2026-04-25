@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"time"
 
+	"qqsg-jt-check/internal/model"
+
 	"github.com/vcaesar/screenshot"
 )
 
@@ -47,7 +49,7 @@ func (s *ScreenshotService) Capture() (image.Image, string, []byte, error) {
 		return nil, "", nil, err
 	}
 
-	finalPath := filepath.Join(s.dir, time.Now().Format("20060102")+"_"+newID()+".png")
+	finalPath := filepath.Join(s.dir, time.Now().Format("20060102")+"_"+model.NewID()+".png")
 	if err := os.Rename(temp, finalPath); err != nil {
 		return nil, "", nil, err
 	}

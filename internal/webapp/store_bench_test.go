@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"qqsg-jt-check/internal/model"
 )
 
 func BenchmarkFilter100K(b *testing.B) {
@@ -20,7 +22,7 @@ func BenchmarkFilter100K(b *testing.B) {
 		count := store.nameCounter[name] + 1
 		store.nameCounter[name] = count
 		store.records = append(store.records, Record{
-			ID:             newID(),
+			ID:             model.NewID(),
 			Name:           name,
 			OCRText:        "ocr text",
 			ScreenshotPath: "shot.png",

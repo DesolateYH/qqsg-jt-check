@@ -33,15 +33,22 @@ func (s *OCRService) Recognize(img image.Image) (OCRResult, error) {
 	var b bytes.Buffer
 	if err := png.Encode(&b, img); err == nil {
 		if resp, err := s.client.Recognize(b.Bytes()); err == nil {
-			var texts []string
-			for _, item := range resp.Data {
-				texts = append(texts, item.Text)
+			texts := make([]string, 0, len(resp.Data))
+			items := make([]OCRItem, 0, len(resp.Data))
+			for _, it := range resp.Data {
+				texts = append(texts, it.Text)
+				items = append(items, OCRItem{
+					Text:       it.Text,
+					Confidence: it.Confidence,
+					Box:        it.Box,
+				})
 			}
 			text := strings.Join(texts, "\n")
 			text = normalizeText(text)
 			return OCRResult{
 				Name:    extractName(text),
 				OCRText: text,
+				Items:   items,
 			}, nil
 		} else {
 			// Log the error to help debugging, but don't stop execution
@@ -88,6 +95,80 @@ func (s *OCRService) Recognize(img image.Image) (OCRResult, error) {
 		Name:    extractName(text),
 		OCRText: text,
 	}, nil
+}
+
+// RecognizeDigitsCrop crops img to the axis-aligned bounding box of the given
+// polygon and asks the Python service to re-identify digits with a whitelist.
+// Returns the recognized string and its confidence; falls back to ("", 0, err)
+// when the service is unreachable. The caller is expected to only invoke this
+// for boxes whose primary-pass confidence is already suspect.
+func (s *OCRService) RecognizeDigitsCrop(img image.Image, box [][]float64) (string, float64, error) {
+	if s.client == nil {
+		return "", 0, fmt.Errorf("python OCR client not configured")
+	}
+	rect, ok := polyBoundingRect(box, img.Bounds())
+	if !ok {
+		return "", 0, fmt.Errorf("invalid bounding box")
+	}
+	sub, ok := img.(interface {
+		SubImage(r image.Rectangle) image.Image
+	})
+	if !ok {
+		return "", 0, fmt.Errorf("image does not support SubImage")
+	}
+	crop := sub.SubImage(rect)
+	var b bytes.Buffer
+	if err := png.Encode(&b, crop); err != nil {
+		return "", 0, fmt.Errorf("encode crop: %w", err)
+	}
+	resp, err := s.client.RecognizeDigits(b.Bytes())
+	if err != nil {
+		return "", 0, err
+	}
+	if resp == nil || len(resp.Data) == 0 {
+		return "", 0, nil
+	}
+	best := resp.Data[0]
+	return best.Text, best.Confidence, nil
+}
+
+func polyBoundingRect(box [][]float64, bounds image.Rectangle) (image.Rectangle, bool) {
+	if len(box) < 2 {
+		return image.Rectangle{}, false
+	}
+	minX, minY := 1e18, 1e18
+	maxX, maxY := -1e18, -1e18
+	seen := false
+	for _, pt := range box {
+		if len(pt) < 2 {
+			continue
+		}
+		x, y := pt[0], pt[1]
+		if x < minX {
+			minX = x
+		}
+		if x > maxX {
+			maxX = x
+		}
+		if y < minY {
+			minY = y
+		}
+		if y > maxY {
+			maxY = y
+		}
+		seen = true
+	}
+	if !seen {
+		return image.Rectangle{}, false
+	}
+	// Pad a couple of pixels so we don't cut glyph edges.
+	pad := 2
+	rect := image.Rect(int(minX)-pad, int(minY)-pad, int(maxX)+pad+1, int(maxY)+pad+1)
+	rect = rect.Intersect(bounds)
+	if rect.Dx() <= 0 || rect.Dy() <= 0 {
+		return image.Rectangle{}, false
+	}
+	return rect, true
 }
 
 func normalizeText(in string) string {

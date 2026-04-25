@@ -3,166 +3,469 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>截图 OCR 管理系统</title>
+  <title>OCR 管理系统</title>
   <style>
-    body { font-family: Arial, sans-serif; margin: 0; background: linear-gradient(180deg, #eef3ff 0%, #f7f9fc 240px, #f4f6f8 100%); color: #222; }
-    .wrap { max-width: 1280px; margin: 20px auto; padding: 0 16px; }
-    .card { background: #fff; border-radius: 10px; padding: 16px; margin-bottom: 12px; box-shadow: 0 2px 8px rgba(0,0,0,.08); border: 1px solid #edf0f5; }
-    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-    button { border: 0; background: #2f6fed; color: #fff; padding: 8px 12px; border-radius: 6px; cursor: pointer; }
-    button.secondary { background: #666; }
-    button.danger { background: #d14343; }
-    input, select { padding: 8px; border: 1px solid #ccc; border-radius: 6px; }
-    table { width: 100%; border-collapse: collapse; background: #fff; }
-    th, td { border-bottom: 1px solid #eee; padding: 11px 8px; text-align: left; }
-    th { background: #fafafa; font-weight: 600; color: #555; cursor: pointer; user-select: none; position: sticky; top: 0; z-index: 1; }
-    th:hover { background: #eee; }
-    tr:hover { background-color: #f8f9fa; }
-    .muted { color: #666; font-size: 12px; }
-    .preview { max-width: 360px; border: 1px solid #ddd; border-radius: 6px; }
-    .logbox { background: #0e1116; color: #d7dde7; border-radius: 6px; padding: 10px; min-height: 160px; max-height: 260px; overflow: auto; font-size: 12px; white-space: pre-wrap; font-family: Consolas, monospace; }
-    .name-btn { background: transparent; color: #2f6fed; padding: 0; border: 0; font-size: 14px; text-decoration: underline; }
-    .badge { display: inline-block; padding: 2px 8px; border-radius: 12px; font-size: 12px; font-weight: 600; }
-    .badge.same { background: #fff0f0; color: #c62828; }
-    .badge.diff { background: #eef7ff; color: #1565c0; }
-    .badge.first { background: #f1f3f5; color: #555; }
-    .modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: none; align-items: center; justify-content: center; z-index: 1000; }
+    /* === Reset & Base === */
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; display: grid; grid-template-columns: 240px 1fr; min-height: 100vh; background: #f5f7fa; color: #2c3e50; font-size: 14px; line-height: 1.5; }
+
+    /* === Sidebar === */
+    .sidebar { background: #1e2736; display: flex; flex-direction: column; position: fixed; width: 240px; height: 100vh; overflow-y: auto; z-index: 100; }
+    .sidebar-brand { padding: 20px 18px; display: flex; align-items: center; gap: 10px; border-bottom: 1px solid rgba(255,255,255,.08); }
+    .brand-icon { width: 32px; height: 32px; background: #4c8bf5; border-radius: 8px; display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+    .brand-icon svg { width: 18px; height: 18px; fill: #fff; }
+    .brand-text { color: #fff; font-size: 16px; font-weight: 600; white-space: nowrap; }
+    .sidebar-nav { flex: 1; padding: 12px 0; }
+    .nav-section { padding: 8px 18px 4px; font-size: 11px; font-weight: 600; color: #556678; text-transform: uppercase; letter-spacing: .5px; }
+    .nav-item { display: flex; align-items: center; gap: 10px; padding: 10px 18px; color: #8896aa; text-decoration: none; cursor: pointer; border-left: 3px solid transparent; transition: all .15s; font-size: 13.5px; }
+    .nav-item:hover { color: #c8d6e5; background: rgba(255,255,255,.04); }
+    .nav-item.active { color: #fff; background: rgba(76,139,245,.12); border-left-color: #4c8bf5; }
+    .nav-item svg { width: 18px; height: 18px; fill: currentColor; flex-shrink: 0; opacity: .7; }
+    .nav-item.active svg { opacity: 1; }
+    .sidebar-footer { padding: 14px 18px; border-top: 1px solid rgba(255,255,255,.08); color: #556678; font-size: 12px; }
+
+    /* === Main Content === */
+    .main { grid-column: 2; min-height: 100vh; display: flex; flex-direction: column; }
+    .main-header { background: #fff; border-bottom: 1px solid #e8ecf1; padding: 16px 28px; display: flex; align-items: center; justify-content: space-between; position: sticky; top: 0; z-index: 50; }
+    .page-title { font-size: 18px; font-weight: 600; color: #2c3e50; }
+    .status-badge { font-size: 12px; padding: 4px 12px; border-radius: 20px; background: #e8f5e9; color: #27ae60; font-weight: 500; }
+    .status-badge.busy { background: #fff3e0; color: #e67e22; }
+    .status-badge.error { background: #ffeef0; color: #e74c3c; }
+    .content { padding: 24px 28px; flex: 1; max-width: 1400px; width: 100%; }
+
+    /* === Stat Cards === */
+    .stat-cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-bottom: 20px; }
+    .stat-card { background: #fff; border: 1px solid #e8ecf1; border-radius: 10px; padding: 18px 20px; transition: box-shadow .2s; }
+    .stat-card:hover { box-shadow: 0 4px 12px rgba(0,0,0,.06); }
+    .stat-value { font-size: 28px; font-weight: 700; color: #2c3e50; line-height: 1.2; }
+    .stat-label { font-size: 13px; color: #7b8a9a; margin-top: 4px; }
+    .stat-card--blue .stat-value { color: #4c8bf5; }
+    .stat-card--red .stat-value { color: #e74c3c; }
+    .stat-card--green .stat-value { color: #27ae60; }
+    .stat-card--gray .stat-value { color: #7b8a9a; }
+    .stat-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
+    .stat-dot--blue { background: #4c8bf5; }
+    .stat-dot--red { background: #e74c3c; }
+    .stat-dot--green { background: #27ae60; }
+    .stat-dot--gray { background: #7b8a9a; }
+
+    /* === Panels === */
+    .panel { background: #fff; border: 1px solid #e8ecf1; border-radius: 10px; margin-bottom: 20px; overflow: hidden; }
+    .panel-header { padding: 14px 20px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid #e8ecf1; }
+    .panel-header h3 { font-size: 14px; font-weight: 600; color: #2c3e50; }
+    .panel-body { padding: 16px 20px; }
+    .panel--collapsible .panel-header { cursor: pointer; user-select: none; }
+    .panel--collapsible .panel-header:hover { background: #f8f9fb; }
+    .panel--collapsible .panel-body { display: none; }
+    .panel--collapsible.open .panel-body { display: block; }
+    .collapse-icon { transition: transform .2s; font-size: 12px; color: #7b8a9a; }
+    .panel--collapsible.open .collapse-icon { transform: rotate(180deg); }
+
+    /* === Action Row === */
+    .action-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+    .divider-v { width: 1px; height: 28px; background: #e8ecf1; margin: 0 4px; }
+    .preview-area { margin-top: 14px; }
+    .preview-img { max-width: 400px; max-height: 280px; border: 1px solid #e8ecf1; border-radius: 8px; display: none; }
+    .preview-img.has-src { display: block; }
+
+    /* === Toolbar === */
+    .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .toolbar-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .toolbar-right { display: flex; align-items: center; gap: 8px; }
+
+    /* === Form Controls === */
+    .form-input, .form-select { height: 36px; padding: 0 12px; border: 1px solid #d1d9e0; border-radius: 6px; font-size: 13px; color: #2c3e50; background: #fff; outline: none; transition: border-color .15s, box-shadow .15s; }
+    .form-input:focus, .form-select:focus { border-color: #4c8bf5; box-shadow: 0 0 0 3px rgba(76,139,245,.15); }
+    .form-input::placeholder { color: #a0aec0; }
+    .form-input--file { padding: 6px 12px; height: auto; }
+    .form-input--sm { width: 160px; }
+
+    /* === Buttons === */
+    .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 36px; padding: 0 16px; border: none; border-radius: 6px; font-size: 13px; font-weight: 500; cursor: pointer; transition: all .15s; white-space: nowrap; }
+    .btn:active { transform: scale(.97); }
+    .btn-primary { background: #4c8bf5; color: #fff; }
+    .btn-primary:hover { background: #3a7be0; }
+    .btn-secondary { background: #f0f2f5; color: #4a5568; border: 1px solid #d1d9e0; }
+    .btn-secondary:hover { background: #e2e6ea; }
+    .btn-danger { background: #e74c3c; color: #fff; }
+    .btn-danger:hover { background: #d63031; }
+    .btn-ghost { background: transparent; color: #4c8bf5; padding: 0 8px; height: 28px; font-size: 12px; }
+    .btn-ghost:hover { background: rgba(76,139,245,.08); }
+    .btn-sm { height: 28px; padding: 0 10px; font-size: 12px; }
+
+    /* === Data Table === */
+    .table-wrap { overflow-x: auto; }
+    .data-table { width: 100%; border-collapse: collapse; }
+    .data-table th { background: #f8f9fb; padding: 10px 14px; text-align: left; font-size: 12px; font-weight: 600; color: #7b8a9a; text-transform: uppercase; letter-spacing: .3px; border-bottom: 2px solid #e8ecf1; cursor: pointer; user-select: none; position: sticky; top: 0; z-index: 1; white-space: nowrap; }
+    .data-table th:hover { background: #eef0f4; color: #4a5568; }
+    .data-table td { padding: 11px 14px; border-bottom: 1px solid #f0f2f5; font-size: 13px; color: #2c3e50; }
+    .data-table tbody tr:hover { background: #f0f5ff; }
+    .data-table tbody tr:nth-child(even) { background: #fafbfc; }
+    .data-table tbody tr:nth-child(even):hover { background: #f0f5ff; }
+    .sort-icon { font-size: 11px; margin-left: 4px; color: #4c8bf5; }
+    .name-link { color: #4c8bf5; cursor: pointer; font-weight: 500; text-decoration: none; border: none; background: none; font-size: 13px; padding: 0; }
+    .name-link:hover { text-decoration: underline; }
+
+    /* === Badges === */
+    .badge { display: inline-block; padding: 2px 10px; border-radius: 12px; font-size: 12px; font-weight: 600; }
+    .badge--same { background: #ffeef0; color: #cf222e; }
+    .badge--diff { background: #ddf4ff; color: #0969da; }
+    .badge--first { background: #f0f1f3; color: #656d76; }
+
+    /* === Modals === */
+    .modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,.5); backdrop-filter: blur(2px); display: none; align-items: center; justify-content: center; z-index: 1000; }
     .modal-overlay.open { display: flex; }
-    .modal { width: min(900px, 92vw); max-height: 82vh; overflow: auto; background: #fff; border-radius: 10px; padding: 18px; }
-    .modal-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
-    .modal-title { margin: 0; }
-    .small { font-size: 12px; color: #666; }
+    .modal { width: min(900px, 92vw); max-height: 82vh; overflow: auto; background: #fff; border-radius: 12px; box-shadow: 0 20px 60px rgba(0,0,0,.2); }
+    .modal-head { display: flex; justify-content: space-between; align-items: center; padding: 18px 22px; border-bottom: 1px solid #e8ecf1; }
+    .modal-title { font-size: 16px; font-weight: 600; margin: 0; }
+    .modal-body { padding: 20px 22px; }
+    .modal--sm { width: min(480px, 92vw); }
+    .form-group { margin-bottom: 16px; }
+    .form-label { display: block; font-size: 13px; font-weight: 500; color: #4a5568; margin-bottom: 6px; }
+    .form-input--full { width: 100%; }
+    .modal-footer { display: flex; justify-content: flex-end; gap: 8px; padding: 14px 22px; border-top: 1px solid #e8ecf1; }
+    .meta-text { font-size: 12px; color: #7b8a9a; margin-bottom: 12px; }
+
+    /* === Floating Log Panel === */
+    .log-float { position: fixed; bottom: 0; right: 0; width: 420px; max-height: 340px; background: #1a1f2e; border-radius: 10px 10px 0 0; box-shadow: 0 -4px 24px rgba(0,0,0,.25); z-index: 900; display: flex; flex-direction: column; transition: transform .25s ease, opacity .25s ease; }
+    .log-float.collapsed { transform: translateY(100%); opacity: 0; pointer-events: none; }
+    .log-float-header { display: flex; align-items: center; justify-content: space-between; padding: 10px 16px; border-bottom: 1px solid rgba(255,255,255,.08); cursor: default; user-select: none; }
+    .log-float-header h3 { font-size: 13px; font-weight: 600; color: #c9d1d9; margin: 0; }
+    .log-float-toggle { background: none; border: none; color: #8896aa; font-size: 18px; cursor: pointer; width: 24px; height: 24px; display: flex; align-items: center; justify-content: center; border-radius: 4px; }
+    .log-float-toggle:hover { background: rgba(255,255,255,.1); color: #fff; }
+    .logbox { background: #0d1117; color: #c9d1d9; padding: 12px 16px; flex: 1; min-height: 0; max-height: 260px; overflow: auto; font-size: 12px; white-space: pre-wrap; font-family: "SF Mono", "Cascadia Code", Consolas, monospace; line-height: 1.6; }
+
+    /* === Empty State === */
+    .empty-state { text-align: center; padding: 40px 20px; color: #7b8a9a; }
+    .empty-state svg { width: 48px; height: 48px; fill: #d1d9e0; margin-bottom: 12px; }
+
+    /* === Utilities === */
+    .text-muted { color: #7b8a9a; font-size: 13px; }
+    .gap-sm { gap: 8px; }
+    .mt-sm { margin-top: 8px; }
+    .hidden { display: none !important; }
+
+    /* === Gallery === */
+    .date-pills { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
+    .date-pill { padding: 6px 16px; border-radius: 20px; border: 1px solid #d1d9e0; background: #fff; color: #4a5568; font-size: 13px; cursor: pointer; transition: all .15s; white-space: nowrap; }
+    .date-pill:hover { border-color: #4c8bf5; color: #4c8bf5; }
+    .date-pill.active { background: #4c8bf5; color: #fff; border-color: #4c8bf5; }
+    .gallery-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 16px; }
+    .gallery-item { background: #fff; border: 1px solid #e8ecf1; border-radius: 10px; overflow: hidden; transition: box-shadow .2s; position: relative; }
+    .gallery-item:hover { box-shadow: 0 4px 12px rgba(0,0,0,.08); }
+    .gallery-item img { width: 100%; height: 180px; object-fit: cover; cursor: pointer; display: block; }
+    .gallery-item-footer { padding: 8px 12px; display: flex; align-items: center; justify-content: space-between; }
+    .gallery-item-name { font-size: 12px; color: #7b8a9a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 140px; }
+    .gallery-item-actions { display: flex; gap: 4px; }
+    .gallery-modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,.85); backdrop-filter: blur(3px); display: none; flex-direction: column; align-items: center; justify-content: center; z-index: 1100; }
+    .gallery-modal-overlay.open { display: flex; }
+    .gallery-modal-toolbar { position: absolute; top: 16px; right: 16px; display: flex; gap: 8px; z-index: 1110; }
+    .gallery-modal-toolbar button { background: rgba(255,255,255,.15); border: none; color: #fff; width: 36px; height: 36px; border-radius: 50%; cursor: pointer; font-size: 18px; display: flex; align-items: center; justify-content: center; transition: background .15s; }
+    .gallery-modal-toolbar button:hover { background: rgba(255,255,255,.3); }
+    .gallery-modal-container { position: relative; overflow: hidden; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; cursor: grab; }
+    .gallery-modal-container.dragging { cursor: grabbing; }
+    .gallery-modal-container img { max-width: 90vw; max-height: 90vh; border-radius: 8px; box-shadow: 0 8px 40px rgba(0,0,0,.4); transform-origin: center center; transition: transform .15s ease; user-select: none; -webkit-user-drag: none; pointer-events: none; }
   </style>
 </head>
 <body>
-  <div class="wrap">
-    <div class="card"><h2 style="margin:0;">截图 OCR 管理系统</h2></div>
-    <div class="card">
-      <div class="row">
-        <button id="btnCapture">截图并识别</button>
-        <button id="btnOnlyShot" class="secondary">仅截图预览</button>
-        <span style="border-left:1px solid #ddd; height:24px; margin:0 8px;"></span>
-        <input type="date" id="uploadDate" style="width:130px;" />
-        <input type="file" id="uploadFile" accept="image/*" style="width:200px;" />
-        <button id="btnUpload" class="secondary">上传并识别</button>
-        <span id="status" class="muted">就绪</span>
+  <!-- Sidebar -->
+  <aside class="sidebar">
+    <div class="sidebar-brand">
+      <div class="brand-icon">
+        <svg viewBox="0 0 24 24"><path d="M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z"/></svg>
       </div>
-      <div style="margin-top:10px;">
-        <img id="preview" class="preview" alt="截图预览" />
+      <span class="brand-text">OCR 管理系统</span>
+    </div>
+    <nav class="sidebar-nav">
+      <div class="nav-section">功能</div>
+      <a class="nav-item active" onclick="scrollToSection('section-stats')">
+        <svg viewBox="0 0 24 24"><path d="M3 13h8V3H3v10zm0 8h8v-6H3v6zm10 0h8V11h-8v10zm0-18v6h8V3h-8z"/></svg>
+        数据总览
+      </a>
+      <a class="nav-item" onclick="scrollToSection('section-ocr')">
+        <svg viewBox="0 0 24 24"><path d="M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z"/></svg>
+        截图识别
+      </a>
+      <a class="nav-item" onclick="scrollToSection('section-gallery')">
+        <svg viewBox="0 0 24 24"><path d="M22 16V4c0-1.1-.9-2-2-2H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2zm-11-4l2.03 2.71L16 11l4 5H8l3-4zM2 6v14c0 1.1.9 2 2 2h14v-2H4V6H2z"/></svg>
+        截图浏览
+      </a>
+      <a class="nav-item" onclick="scrollToSection('section-push')">
+        <svg viewBox="0 0 24 24"><path d="M9.5 5.5L11 4l8 8-8 8-1.5-1.5L15 13H3v-2h12L9.5 5.5z"/></svg>
+        数据推送
+      </a>
+      <a class="nav-item" onclick="scrollToSection('section-table')">
+        <svg viewBox="0 0 24 24"><path d="M3 18h18v-2H3v2zm0-5h18v-2H3v2zm0-7v2h18V6H3z"/></svg>
+        数据列表
+      </a>
+      <div class="nav-section">系统</div>
+      <a class="nav-item" onclick="toggleLogPanel()">
+        <svg viewBox="0 0 24 24"><path d="M20 19.59V8l-6-6H6c-1.1 0-2 .9-2 2v16c0 1.1.89 2 1.99 2H18c.45 0 .85-.15 1.19-.4l-4.43-4.43c-.8.52-1.74.83-2.76.83-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5c0 1.02-.31 1.96-.83 2.75L20 19.59zM9 13c0 1.66 1.34 3 3 3s3-1.34 3-3-1.34-3-3-3-3 1.34-3 3z"/></svg>
+        系统日志
+      </a>
+    </nav>
+    <div class="sidebar-footer">OCR Management v1.0</div>
+  </aside>
+
+  <!-- Main Content -->
+  <main class="main">
+    <header class="main-header">
+      <h1 class="page-title">数据总览</h1>
+      <span id="status" class="status-badge">就绪</span>
+    </header>
+
+    <div class="content">
+      <!-- Stat Cards -->
+      <section id="section-stats">
+        <div class="stat-cards">
+          <div class="stat-card">
+            <div class="stat-value" id="statTotal">-</div>
+            <div class="stat-label"><span class="stat-dot stat-dot--blue"></span>总人数</div>
+          </div>
+          <div class="stat-card stat-card--blue">
+            <div class="stat-value" id="statChanged">-</div>
+            <div class="stat-label"><span class="stat-dot stat-dot--green"></span>有变化</div>
+          </div>
+          <div class="stat-card stat-card--red">
+            <div class="stat-value" id="statUnchanged">-</div>
+            <div class="stat-label"><span class="stat-dot stat-dot--red"></span>未变化</div>
+          </div>
+          <div class="stat-card stat-card--gray">
+            <div class="stat-value" id="statFirst">-</div>
+            <div class="stat-label"><span class="stat-dot stat-dot--gray"></span>首次统计</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- OCR Actions Panel -->
+      <section id="section-ocr">
+        <div class="panel panel--collapsible open">
+          <div class="panel-header" onclick="this.parentElement.classList.toggle('open')">
+            <h3>截图与识别</h3>
+            <span class="collapse-icon">&#9660;</span>
+          </div>
+          <div class="panel-body">
+            <div class="action-row">
+              <button id="btnCapture" class="btn btn-primary">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><path d="M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z"/></svg>
+                截图并识别
+              </button>
+              <button id="btnOnlyShot" class="btn btn-secondary">仅截图预览</button>
+              <div class="divider-v"></div>
+              <input type="date" id="uploadDate" class="form-input form-input--sm" />
+              <input type="file" id="uploadFile" accept="image/*" class="form-input form-input--file" />
+              <button id="btnUpload" class="btn btn-secondary">上传并识别</button>
+            </div>
+            <div class="preview-area">
+              <img id="preview" class="preview-img" alt="截图预览" />
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Gallery Panel -->
+      <section id="section-gallery">
+        <div class="panel">
+          <div class="panel-header">
+            <h3>截图浏览</h3>
+            <div style="display:flex;gap:8px;">
+              <button id="btnOpenImageDir" class="btn btn-secondary btn-sm">打开目录</button>
+              <button id="btnRefreshGallery" class="btn btn-ghost">刷新</button>
+            </div>
+          </div>
+          <div class="panel-body">
+            <div id="galleryDates" class="date-pills"></div>
+            <div id="galleryGrid" class="gallery-grid">
+              <div class="empty-state">加载中...</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Gallery Image Preview Modal -->
+      <div id="galleryModal" class="gallery-modal-overlay">
+        <div class="gallery-modal-toolbar">
+          <button onclick="galleryZoom(0.2)" title="放大">+</button>
+          <button onclick="galleryZoom(-0.2)" title="缩小">&minus;</button>
+          <button onclick="galleryResetView()" title="重置">&#8634;</button>
+          <button onclick="closeGalleryModal()" title="关闭">&times;</button>
+        </div>
+        <div id="galleryModalContainer" class="gallery-modal-container">
+          <img id="galleryModalImg" src="" alt="大图预览" />
+        </div>
+      </div>
+
+      <!-- Push Panel -->
+      <section id="section-push">
+        <div class="panel panel--collapsible open">
+          <div class="panel-header" onclick="this.parentElement.classList.toggle('open')">
+            <h3>数据推送</h3>
+            <span class="collapse-icon">&#9660;</span>
+          </div>
+          <div class="panel-body">
+            <div style="display:grid;grid-template-columns:1fr auto;gap:10px;align-items:end;">
+              <div class="form-group" style="margin-bottom:0;">
+                <label class="form-label">推送地址</label>
+                <input id="pushURL" class="form-input form-input--full" placeholder="http://your-server:9090" />
+              </div>
+              <div class="form-group" style="margin-bottom:0;">
+                <label class="form-label">API Key (可选)</label>
+                <div style="display:flex;gap:8px;">
+                  <input id="pushAPIKey" class="form-input" style="width:200px;" placeholder="留空则不鉴权" type="password" />
+                  <button id="btnPush" class="btn btn-primary">推送数据</button>
+                </div>
+              </div>
+            </div>
+            <div id="pushStatus" class="text-muted mt-sm"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Data Table Section -->
+      <section id="section-table">
+        <!-- Toolbar -->
+        <div class="panel">
+          <div class="panel-body">
+            <div class="toolbar">
+              <div class="toolbar-left">
+                <input id="nameFilter" class="form-input" placeholder="搜索角色名..." style="width:160px;" />
+                <select id="fuzzy" class="form-select">
+                  <option value="false">精确匹配</option>
+                  <option value="true">模糊匹配</option>
+                </select>
+                <input id="unchangedDays" type="number" min="2" step="1" placeholder="最近N批次未变化" class="form-input" style="width:170px;" />
+                <button id="btnFilter" class="btn btn-primary">查询</button>
+                <span id="totalInfo" class="text-muted"></span>
+              </div>
+              <div class="toolbar-right">
+                <button id="btnManualAdd" class="btn btn-secondary">手动加人</button>
+                <div class="divider-v"></div>
+                <select id="batchCountSelect" class="form-select" style="width:140px;">
+                  <option value="">选择批次...</option>
+                </select>
+                <button id="btnClearBatch" class="btn btn-danger">清空该批次</button>
+                <button id="btnResetAll" class="btn btn-danger">一键清空</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Table -->
+        <div class="panel">
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th onclick="toggleSort('name')">角色名 <span id="sort_name" class="sort-icon"></span></th>
+                  <th onclick="toggleSort('current_batch')">最新日期次数 <span id="sort_current_batch" class="sort-icon"></span></th>
+                  <th onclick="toggleSort('previous_batch')">上一日期次数 <span id="sort_previous_batch" class="sort-icon"></span></th>
+                  <th onclick="toggleSort('no_change')">变化状态 <span id="sort_no_change" class="sort-icon"></span></th>
+                  <th onclick="toggleSort('unchanged_streak')">连续未变化 <span id="sort_unchanged_streak" class="sort-icon"></span></th>
+                  <th onclick="toggleSort('last_updated')">最新日期 <span id="sort_last_updated" class="sort-icon"></span></th>
+                  <th onclick="toggleSort('batch_total')">日期数量 <span id="sort_batch_total" class="sort-icon"></span></th>
+                </tr>
+              </thead>
+              <tbody id="tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+    </div>
+  </main>
+
+  <!-- Floating Log Panel -->
+  <div id="logPanel" class="log-float">
+    <div class="log-float-header" id="logPanelHeader">
+      <h3>系统日志</h3>
+      <div style="display:flex;gap:6px;align-items:center;">
+        <button id="btnRefreshLogs" class="btn btn-ghost" style="color:#8896aa;">刷新</button>
+        <button class="log-float-toggle" onclick="toggleLogPanel()" title="收起">&times;</button>
       </div>
     </div>
-
-    <div class="card">
-      <div class="row" style="justify-content:space-between;">
-        <strong>系统日志</strong>
-        <button id="btnRefreshLogs" class="secondary">刷新日志</button>
-      </div>
-      <div id="logBox" class="logbox" style="margin-top:10px;">加载中...</div>
-    </div>
-
-    <div class="card">
-      <div class="row">
-        <input id="nameFilter" placeholder="搜索角色名" />
-        <select id="fuzzy">
-          <option value="false">精确匹配</option>
-          <option value="true">模糊匹配</option>
-        </select>
-        <input id="unchangedDays" type="number" value="" min="2" step="1" placeholder="最近N统计批次未变化" style="width:180px;" />
-        <button id="btnFilter">查询</button>
-        <span id="totalInfo" class="muted"></span>
-      </div>
-      <div class="row" style="margin-top:10px;">
-        <button id="btnManualAdd" class="secondary">手动加人</button>
-        <button id="btnResetAll" class="danger">一键清空</button>
-      </div>
-    </div>
-
-    <div class="card">
-      <table>
-        <thead>
-          <tr>
-            <th onclick="toggleSort('name')">角色名 <span id="sort_name"></span></th>
-            <th onclick="toggleSort('current_batch')">最新日期次数 <span id="sort_current_batch"></span></th>
-            <th onclick="toggleSort('previous_batch')">上一日期次数 <span id="sort_previous_batch"></span></th>
-            <th onclick="toggleSort('no_change')">变化状态 <span id="sort_no_change"></span></th>
-            <th onclick="toggleSort('last_updated')">最新日期 <span id="sort_last_updated"></span></th>
-            <th onclick="toggleSort('batch_total')">日期数量 <span id="sort_batch_total"></span></th>
-          </tr>
-        </thead>
-        <tbody id="tbody"></tbody>
-      </table>
-    </div>
-
+    <div id="logBox" class="logbox">加载中...</div>
   </div>
 
+  <!-- Detail Modal -->
   <div id="detailModal" class="modal-overlay">
     <div class="modal">
       <div class="modal-head">
         <h3 class="modal-title" id="detailTitle">详情</h3>
-        <button id="btnCloseDetail" class="secondary">关闭</button>
+        <button id="btnCloseDetail" class="btn btn-secondary btn-sm">关闭</button>
       </div>
-      <div class="small" id="detailMeta"></div>
-      <table style="margin-top:10px;">
-        <thead>
-          <tr>
-            <th>该日期福利次数</th>
-            <th>统计批次</th>
-            <th>统计时间</th>
-            <th>截图路径</th>
-            <th>操作</th>
-          </tr>
-        </thead>
-        <tbody id="detailBody"></tbody>
-      </table>
+      <div class="modal-body">
+        <div class="meta-text" id="detailMeta"></div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th style="cursor:default;">该日期福利次数</th>
+                <th style="cursor:default;">统计批次</th>
+                <th style="cursor:default;">统计时间</th>
+                <th style="cursor:default;">截图路径</th>
+                <th style="cursor:default;">操作</th>
+              </tr>
+            </thead>
+            <tbody id="detailBody"></tbody>
+          </table>
+        </div>
+      </div>
     </div>
   </div>
 
+  <!-- Edit Modal -->
   <div id="editModal" class="modal-overlay">
-    <div class="modal" style="width:min(460px,92vw);">
+    <div class="modal modal--sm">
       <div class="modal-head">
         <h3 class="modal-title">编辑批次记录</h3>
-        <button id="btnCloseEdit" class="secondary">关闭</button>
+        <button id="btnCloseEdit" class="btn btn-secondary btn-sm">关闭</button>
       </div>
-      <input type="hidden" id="editId" />
-      <div class="row" style="margin-bottom:10px;">
-        <label style="width:100%;">角色名</label>
-        <input id="editName" style="width:100%;" />
+      <div class="modal-body">
+        <input type="hidden" id="editId" />
+        <div class="form-group">
+          <label class="form-label">角色名</label>
+          <input id="editName" class="form-input form-input--full" />
+        </div>
+        <div class="form-group">
+          <label class="form-label">当前批次福利次数</label>
+          <input id="editOCRText" class="form-input form-input--full" />
+        </div>
+        <div class="form-group">
+          <label class="form-label">统计批次</label>
+          <input id="editCount" type="number" min="0" class="form-input form-input--full" />
+        </div>
       </div>
-      <div class="row" style="margin-bottom:10px;">
-        <label style="width:100%;">当前批次福利次数</label>
-        <input id="editOCRText" style="width:100%;" />
-      </div>
-      <div class="row" style="margin-bottom:10px;">
-        <label style="width:100%;">统计批次</label>
-        <input id="editCount" type="number" min="0" style="width:100%;" />
-      </div>
-      <div class="row" style="justify-content:flex-end;">
-        <button id="btnSaveEdit">保存</button>
+      <div class="modal-footer">
+        <button id="btnSaveEdit" class="btn btn-primary">保存</button>
       </div>
     </div>
   </div>
 
+  <!-- Add Modal -->
   <div id="addModal" class="modal-overlay">
-    <div class="modal" style="width:min(460px,92vw);">
+    <div class="modal modal--sm">
       <div class="modal-head">
         <h3 class="modal-title">手动新增人员</h3>
-        <button id="btnCloseAdd" class="secondary">关闭</button>
+        <button id="btnCloseAdd" class="btn btn-secondary btn-sm">关闭</button>
       </div>
-      <div class="row" style="margin-bottom:10px;">
-        <label style="width:100%;">角色名</label>
-        <input id="addName" style="width:100%;" />
+      <div class="modal-body">
+        <div class="form-group">
+          <label class="form-label">角色名</label>
+          <input id="addName" class="form-input form-input--full" />
+        </div>
+        <div class="form-group">
+          <label class="form-label">当前批次福利次数</label>
+          <input id="addOCRText" class="form-input form-input--full" />
+        </div>
       </div>
-      <div class="row" style="margin-bottom:10px;">
-        <label style="width:100%;">当前批次福利次数</label>
-        <input id="addOCRText" style="width:100%;" />
-      </div>
-      <div class="row" style="justify-content:flex-end;">
-        <button id="btnSubmitAdd">新增</button>
+      <div class="modal-footer">
+        <button id="btnSubmitAdd" class="btn btn-primary">新增</button>
       </div>
     </div>
   </div>
 
 <script>
+/* === State === */
 const state = { total: 0, sortBy: 'last_updated', order: 'desc' };
 const tbody = document.getElementById('tbody');
 const statusEl = document.getElementById('status');
@@ -177,7 +480,11 @@ let firstLogLoad = true;
 let currentDetailEncoded = '';
 let currentDetailDisplayName = '';
 
-function setStatus(text) { statusEl.textContent = text; }
+/* === Helpers === */
+function setStatus(text, type) {
+  statusEl.textContent = text;
+  statusEl.className = 'status-badge' + (type === 'busy' ? ' busy' : type === 'error' ? ' error' : '');
+}
 
 function formatDate(iso) {
   if (!iso) return '';
@@ -191,11 +498,34 @@ async function apiJSON(url, options={}) {
   return await res.json();
 }
 
+/* === Sidebar Navigation === */
+function scrollToSection(id) {
+  document.querySelectorAll('.nav-item').forEach(el => el.classList.remove('active'));
+  event.currentTarget.classList.add('active');
+  const section = document.getElementById(id);
+  if (section) section.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+/* === Stat Cards === */
+function updateStatCards(items) {
+  let changed = 0, unchanged = 0, first = 0;
+  items.forEach(row => {
+    if (!row.previous_batch) first++;
+    else if (row.no_change) unchanged++;
+    else changed++;
+  });
+  document.getElementById('statTotal').textContent = items.length;
+  document.getElementById('statChanged').textContent = changed;
+  document.getElementById('statUnchanged').textContent = unchanged;
+  document.getElementById('statFirst').textContent = first;
+}
+
+/* === Sort === */
 function updateSortIcons() {
-  ['name','current_batch','previous_batch','no_change','last_updated','batch_total'].forEach(field => {
+  ['name','current_batch','previous_batch','no_change','unchanged_streak','last_updated','batch_total'].forEach(field => {
     const el = document.getElementById('sort_' + field);
     if (!el) return;
-    el.textContent = state.sortBy === field ? (state.order === 'asc' ? '↑' : '↓') : '';
+    el.textContent = state.sortBy === field ? (state.order === 'asc' ? '\u2191' : '\u2193') : '';
   });
 }
 
@@ -209,10 +539,11 @@ function toggleSort(field) {
   loadPeople();
 }
 
+/* === Render === */
 function renderStatus(row) {
-  if (!row.previous_batch) return '<span class="badge first">首次统计</span>';
-  if (row.no_change) return '<span class="badge same">未变化</span>';
-  return '<span class="badge diff">有变化</span>';
+  if (!row.previous_batch) return '<span class="badge badge--first">首次统计</span>';
+  if (row.no_change) return '<span class="badge badge--same">未变化</span>';
+  return '<span class="badge badge--diff">有变化</span>';
 }
 
 async function loadPeople() {
@@ -225,37 +556,43 @@ async function loadPeople() {
     q += `&unchanged_days=${unchangedDays}`;
   }
 
-  tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:#999;">加载中...</td></tr>';
+  tbody.innerHTML = '<tr><td colspan="7" class="empty-state">加载中...</td></tr>';
   updateSortIcons();
   try {
     const json = await apiJSON('/api/people' + q);
     if (json.code !== 0) {
-      setStatus(json.msg);
+      setStatus(json.msg, 'error');
       return;
     }
     const items = json.data.items || [];
     state.total = json.data.total || items.length;
     document.getElementById('totalInfo').textContent = `共 ${state.total} 人`;
+    updateStatCards(items);
     renderPeople(items);
   } catch (_) {
-    setStatus('加载失败');
-    tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:red;">加载失败</td></tr>';
+    setStatus('加载失败', 'error');
+    tbody.innerHTML = '<tr><td colspan="7" class="empty-state" style="color:#e74c3c;">加载失败</td></tr>';
   }
 }
 
 function renderPeople(items) {
   tbody.innerHTML = '';
   if (!items.length) {
-    tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:#999;padding:20px;">暂无数据</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="7" class="empty-state">暂无数据</td></tr>';
     return;
   }
   items.forEach(row => {
     const tr = document.createElement('tr');
+    const streak = row.unchanged_streak || 0;
+    const streakDisplay = streak >= 2
+      ? `<span style="color:#e74c3c;font-weight:600;">${streak}</span>`
+      : `<span>${streak}</span>`;
     tr.innerHTML = `
-      <td><button class="name-btn" onclick="openDetail('${encodeURIComponent(row.name)}', '${(row.name || '').replace(/'/g, "\\'")}')">${row.name}</button></td>
+      <td><button class="name-link" onclick="openDetail('${encodeURIComponent(row.name)}', '${(row.name || '').replace(/'/g, "\\'")}')">${row.name}</button></td>
       <td>${row.current_batch || '-'}</td>
       <td>${row.previous_batch || '-'}</td>
       <td>${renderStatus(row)}</td>
+      <td>${streakDisplay}</td>
       <td>${formatDate(row.last_updated)}</td>
       <td>${row.batch_total}</td>
     `;
@@ -263,6 +600,7 @@ function renderPeople(items) {
   });
 }
 
+/* === Detail Modal === */
 function openDetail(encodedName, displayName) {
   currentDetailEncoded = encodedName;
   currentDetailDisplayName = displayName;
@@ -272,7 +610,7 @@ function openDetail(encodedName, displayName) {
 async function loadCurrentDetail() {
   const json = await apiJSON(`/api/people/${currentDetailEncoded}/batches`);
   if (json.code !== 0) {
-    setStatus(json.msg);
+    setStatus(json.msg, 'error');
     return;
   }
   const items = json.data.items || [];
@@ -280,7 +618,7 @@ async function loadCurrentDetail() {
   document.getElementById('detailMeta').textContent = `共 ${items.length} 条批次记录`;
   detailBody.innerHTML = '';
   if (!items.length) {
-    detailBody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:#999;padding:20px;">暂无批次记录</td></tr>';
+    detailBody.innerHTML = '<tr><td colspan="5" class="empty-state">暂无批次记录</td></tr>';
   } else {
     items.forEach(item => {
       const tr = document.createElement('tr');
@@ -289,10 +627,10 @@ async function loadCurrentDetail() {
         <td>${item.ocr_text || '-'}</td>
         <td>${item.count}</td>
         <td>${formatDate(item.updated_at)}</td>
-        <td title="${item.screenshot_path || ''}">${item.screenshot_path || '-'}</td>
+        <td title="${item.screenshot_path || ''}" style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${item.screenshot_path || '-'}</td>
         <td>
-          <button class="secondary" style="padding:4px 8px;font-size:12px;" onclick="openEditBatch(${itemJson})">编辑</button>
-          <button class="secondary" style="padding:4px 8px;font-size:12px;background:#e53e3e;" onclick="deleteBatchRecord('${item.id}')">删除</button>
+          <button class="btn btn-secondary btn-sm" onclick="openEditBatch(${itemJson})">编辑</button>
+          <button class="btn btn-danger btn-sm" onclick="deleteBatchRecord('${item.id}')">删除</button>
         </td>
       `;
       detailBody.appendChild(tr);
@@ -301,10 +639,9 @@ async function loadCurrentDetail() {
   detailModal.classList.add('open');
 }
 
-function closeDetail() {
-  detailModal.classList.remove('open');
-}
+function closeDetail() { detailModal.classList.remove('open'); }
 
+/* === Edit Modal === */
 function openEditBatch(item) {
   document.getElementById('editId').value = item.id;
   document.getElementById('editName').value = currentDetailDisplayName;
@@ -313,37 +650,19 @@ function openEditBatch(item) {
   editModal.classList.add('open');
 }
 
-function closeEdit() {
-  editModal.classList.remove('open');
-}
-
-function openAdd() {
-  document.getElementById('addName').value = '';
-  document.getElementById('addOCRText').value = '';
-  addModal.classList.add('open');
-}
-
-function closeAdd() {
-  addModal.classList.remove('open');
-}
+function closeEdit() { editModal.classList.remove('open'); }
 
 async function saveEditBatch() {
   const id = document.getElementById('editId').value;
   const name = document.getElementById('editName').value.trim();
   const ocr_text = document.getElementById('editOCRText').value.trim();
   const count = Number(document.getElementById('editCount').value);
-  if (!name) {
-    setStatus('角色名不能为空');
-    return;
-  }
+  if (!name) { setStatus('角色名不能为空', 'error'); return; }
   const json = await apiJSON(`/api/records/${id}`, {
     method: 'PUT',
     body: JSON.stringify({ name, ocr_text, count })
   });
-  if (json.code !== 0) {
-    setStatus(json.msg);
-    return;
-  }
+  if (json.code !== 0) { setStatus(json.msg, 'error'); return; }
   closeEdit();
   await loadPeople();
   await loadCurrentDetail();
@@ -355,25 +674,43 @@ async function deleteBatchRecord(id) {
     method: 'DELETE',
     body: JSON.stringify({ ids: [id] })
   });
-  if (json.code !== 0) {
-    setStatus(json.msg);
-    return;
-  }
+  if (json.code !== 0) { setStatus(json.msg, 'error'); return; }
   await loadPeople();
   await loadCurrentDetail();
   setStatus('删除成功');
 }
 
+/* === Add Modal === */
+function openAdd() {
+  document.getElementById('addName').value = '';
+  document.getElementById('addOCRText').value = '';
+  addModal.classList.add('open');
+}
+
+function closeAdd() { addModal.classList.remove('open'); }
+
+async function submitManualAdd() {
+  const name = document.getElementById('addName').value.trim();
+  const ocr_text = document.getElementById('addOCRText').value.trim();
+  if (!name) { setStatus('角色名不能为空', 'error'); return; }
+  const json = await apiJSON('/api/records/manual', {
+    method: 'POST',
+    body: JSON.stringify({ name, ocr_text })
+  });
+  if (json.code !== 0) { setStatus(json.msg, 'error'); return; }
+  closeAdd();
+  await loadPeople();
+  setStatus(`新增成功：${name}`);
+}
+
+/* === Clear All === */
 async function resetAllCounts() {
   if (!confirm('确认要清空全部数据吗？此操作不可恢复。')) return;
   const json = await apiJSON('/api/records/clear', {
     method: 'POST',
     body: JSON.stringify({})
   });
-  if (json.code !== 0) {
-    setStatus(json.msg);
-    return;
-  }
+  if (json.code !== 0) { setStatus(json.msg, 'error'); return; }
   await loadPeople();
   if (detailModal.classList.contains('open') && currentDetailEncoded) {
     closeDetail();
@@ -381,24 +718,42 @@ async function resetAllCounts() {
   setStatus('已清空全部数据');
 }
 
-async function submitManualAdd() {
-  const name = document.getElementById('addName').value.trim();
-  const ocr_text = document.getElementById('addOCRText').value.trim();
-  if (!name) {
-    setStatus('角色名不能为空');
-    return;
-  }
-  const json = await apiJSON('/api/records/manual', {
+/* === Clear Batch === */
+async function loadBatchCounts() {
+  try {
+    const json = await apiJSON('/api/records/batch-counts');
+    if (json.code !== 0) return;
+    const sel = document.getElementById('batchCountSelect');
+    const prev = sel.value;
+    sel.innerHTML = '<option value="">选择批次...</option>';
+    (json.data.items || []).forEach(c => {
+      sel.innerHTML += `<option value="${c}">第 ${c} 批次</option>`;
+    });
+    if (prev) sel.value = prev;
+  } catch (_) {}
+}
+
+async function clearBatch() {
+  const sel = document.getElementById('batchCountSelect');
+  const count = parseInt(sel.value);
+  if (!count) { setStatus('请先选择要清空的批次', 'error'); return; }
+  if (!confirm(`确认要清空第 ${count} 批次的全部数据吗？此操作不可恢复。`)) return;
+  const json = await apiJSON('/api/records/clear-batch', {
     method: 'POST',
-    body: JSON.stringify({ name, ocr_text })
+    body: JSON.stringify({ count })
   });
-  if (json.code !== 0) {
-    setStatus(json.msg);
-    return;
-  }
-  closeAdd();
+  if (json.code !== 0) { setStatus(json.msg, 'error'); return; }
+  setStatus(`已清空第 ${count} 批次，共删除 ${json.data.deleted} 条记录`);
+  await loadBatchCounts();
   await loadPeople();
-  setStatus(`新增成功：${name}`);
+}
+
+/* === Logs === */
+const logPanelEl = document.getElementById('logPanel');
+// start expanded
+
+function toggleLogPanel() {
+  logPanelEl.classList.toggle('collapsed');
 }
 
 async function loadLogs() {
@@ -412,8 +767,7 @@ async function loadLogs() {
       logBox.scrollTop = logBox.scrollHeight;
       firstLogLoad = false;
     }
-  } catch (_) {
-  }
+  } catch (_) {}
 }
 
 function startLogPolling() {
@@ -421,22 +775,24 @@ function startLogPolling() {
   logTimer = setInterval(loadLogs, 1200);
 }
 
+/* === Event Handlers === */
 document.getElementById('btnCapture').onclick = async () => {
-  setStatus('识别中...');
+  setStatus('识别中...', 'busy');
   await loadLogs();
   const json = await apiJSON('/api/ocr', { method: 'POST' });
-  if (json.code !== 0) { setStatus(json.msg); return; }
+  if (json.code !== 0) { setStatus(json.msg, 'error'); return; }
   setStatus(`识别成功：${json.data.name}，count=${json.data.count}`);
   await loadLogs();
   await loadPeople();
 };
 
 document.getElementById('btnOnlyShot').onclick = async () => {
-  setStatus('截图中...');
+  setStatus('截图中...', 'busy');
   const res = await fetch('/api/screenshot', { method: 'POST' });
-  if (!res.ok) { setStatus('截图失败'); return; }
+  if (!res.ok) { setStatus('截图失败', 'error'); return; }
   const blob = await res.blob();
   previewEl.src = URL.createObjectURL(blob);
+  previewEl.classList.add('has-src');
   setStatus('截图成功');
   await loadLogs();
 };
@@ -444,62 +800,255 @@ document.getElementById('btnOnlyShot').onclick = async () => {
 document.getElementById('btnUpload').onclick = async () => {
   const fileInput = document.getElementById('uploadFile');
   const dateInput = document.getElementById('uploadDate');
-  if (!fileInput.files.length) {
-    setStatus('请选择图片文件');
-    return;
-  }
-  
+  if (!fileInput.files.length) { setStatus('请选择图片文件', 'error'); return; }
   const formData = new FormData();
   formData.append('file', fileInput.files[0]);
-  if (dateInput.value) {
-    formData.append('date', dateInput.value);
-  }
-  
-  setStatus('上传识别中...');
+  if (dateInput.value) formData.append('date', dateInput.value);
+  setStatus('上传识别中...', 'busy');
   try {
-    const res = await fetch('/api/upload', {
-      method: 'POST',
-      body: formData
-    });
+    const res = await fetch('/api/upload', { method: 'POST', body: formData });
     const json = await res.json();
-    if (json.code !== 0) {
-      setStatus(json.msg);
-      return;
-    }
+    if (json.code !== 0) { setStatus(json.msg, 'error'); return; }
     setStatus(`上传识别成功：${json.data.name}，count=${json.data.count}`);
     previewEl.src = URL.createObjectURL(fileInput.files[0]);
+    previewEl.classList.add('has-src');
     await loadLogs();
     await loadPeople();
   } catch (e) {
-    setStatus('上传失败：' + e.message);
+    setStatus('上传失败：' + e.message, 'error');
   }
 };
 
-// Set default date to today
 document.getElementById('uploadDate').valueAsDate = new Date();
-
 document.getElementById('btnFilter').onclick = loadPeople;
 document.getElementById('btnRefreshLogs').onclick = loadLogs;
 document.getElementById('btnManualAdd').onclick = openAdd;
+document.getElementById('btnClearBatch').onclick = clearBatch;
 document.getElementById('btnResetAll').onclick = resetAllCounts;
 document.getElementById('btnCloseDetail').onclick = closeDetail;
 document.getElementById('btnCloseEdit').onclick = closeEdit;
 document.getElementById('btnSaveEdit').onclick = saveEditBatch;
 document.getElementById('btnCloseAdd').onclick = closeAdd;
 document.getElementById('btnSubmitAdd').onclick = submitManualAdd;
-detailModal.addEventListener('click', (e) => {
-  if (e.target === detailModal) closeDetail();
+
+detailModal.addEventListener('click', e => { if (e.target === detailModal) closeDetail(); });
+editModal.addEventListener('click', e => { if (e.target === editModal) closeEdit(); });
+addModal.addEventListener('click', e => { if (e.target === addModal) closeAdd(); });
+
+/* === Push === */
+document.getElementById('pushURL').value = localStorage.getItem('pushURL') || '';
+document.getElementById('pushAPIKey').value = localStorage.getItem('pushAPIKey') || '';
+
+document.getElementById('btnPush').onclick = async () => {
+  const url = document.getElementById('pushURL').value.trim();
+  const apiKey = document.getElementById('pushAPIKey').value.trim();
+  if (!url) { setStatus('请输入推送地址', 'error'); return; }
+  localStorage.setItem('pushURL', url);
+  localStorage.setItem('pushAPIKey', apiKey);
+
+  setStatus('推送中...', 'busy');
+  document.getElementById('pushStatus').textContent = '推送中...';
+  try {
+    const json = await apiJSON('/api/push', {
+      method: 'POST',
+      body: JSON.stringify({ url, api_key: apiKey })
+    });
+    if (json.code !== 0) {
+      setStatus('推送失败', 'error');
+      document.getElementById('pushStatus').textContent = '推送失败: ' + json.msg;
+      return;
+    }
+    setStatus('推送成功');
+    document.getElementById('pushStatus').textContent = `推送成功 (${json.data.records || 0} 条记录, ${json.data.aliases || 0} 条别名)`;
+  } catch (e) {
+    setStatus('推送失败', 'error');
+    document.getElementById('pushStatus').textContent = '推送失败: ' + e.message;
+  }
+};
+
+/* === Gallery === */
+let galleryData = { dates: [], images: {} };
+let gallerySelectedDate = '';
+const galleryDatesEl = document.getElementById('galleryDates');
+const galleryGridEl = document.getElementById('galleryGrid');
+const galleryModalEl = document.getElementById('galleryModal');
+const galleryModalImg = document.getElementById('galleryModalImg');
+const galleryModalContainer = document.getElementById('galleryModalContainer');
+
+// Zoom & drag state
+let gScale = 1, gTransX = 0, gTransY = 0, gDragging = false, gStartX = 0, gStartY = 0;
+
+async function loadGallery() {
+  try {
+    const json = await apiJSON('/api/gallery');
+    if (json.code !== 0) { setStatus(json.msg, 'error'); return; }
+    galleryData = json.data;
+    const dates = galleryData.dates || [];
+    renderGalleryDates(dates);
+    if (dates.length > 0) {
+      selectGalleryDate(dates[0]);
+    } else {
+      galleryGridEl.innerHTML = '<div class="empty-state">暂无截图</div>';
+    }
+  } catch (_) {
+    galleryGridEl.innerHTML = '<div class="empty-state" style="color:#e74c3c;">加载失败</div>';
+  }
+}
+
+function renderGalleryDates(dates) {
+  galleryDatesEl.innerHTML = '';
+  dates.forEach(d => {
+    const btn = document.createElement('button');
+    btn.className = 'date-pill' + (d === gallerySelectedDate ? ' active' : '');
+    btn.textContent = d;
+    btn.onclick = () => selectGalleryDate(d);
+    galleryDatesEl.appendChild(btn);
+  });
+}
+
+function selectGalleryDate(date) {
+  gallerySelectedDate = date;
+  galleryDatesEl.querySelectorAll('.date-pill').forEach(el => {
+    el.classList.toggle('active', el.textContent === date);
+  });
+  renderGalleryImages(galleryData.images[date] || []);
+}
+
+function renderGalleryImages(images) {
+  galleryGridEl.innerHTML = '';
+  if (!images.length) {
+    galleryGridEl.innerHTML = '<div class="empty-state">该日期暂无截图</div>';
+    return;
+  }
+  images.forEach(img => {
+    const src = '/api/image?path=' + encodeURIComponent(img.path);
+    const div = document.createElement('div');
+    div.className = 'gallery-item';
+    div.innerHTML = `
+      <img src="${src}" alt="${img.name}" onclick="openGalleryModal('${src}')" loading="lazy" />
+      <div class="gallery-item-footer">
+        <span class="gallery-item-name" title="${img.name}">${img.name}</span>
+        <div class="gallery-item-actions">
+          <button class="btn btn-ghost btn-sm" onclick="copyGalleryImage('${src}')">复制</button>
+        </div>
+      </div>
+    `;
+    galleryGridEl.appendChild(div);
+  });
+}
+
+function openGalleryModal(src) {
+  galleryModalImg.src = src;
+  galleryResetView();
+  galleryModalEl.classList.add('open');
+}
+
+function closeGalleryModal() {
+  galleryModalEl.classList.remove('open');
+  galleryModalImg.src = '';
+}
+
+function galleryUpdateTransform() {
+  galleryModalImg.style.transform = `translate(${gTransX}px, ${gTransY}px) scale(${gScale})`;
+}
+
+function galleryZoom(delta) {
+  gScale = Math.max(0.2, Math.min(10, gScale + delta));
+  galleryUpdateTransform();
+}
+
+function galleryResetView() {
+  gScale = 1; gTransX = 0; gTransY = 0;
+  galleryModalImg.style.transition = 'transform .15s ease';
+  galleryUpdateTransform();
+}
+
+// Mouse wheel zoom
+galleryModalContainer.addEventListener('wheel', e => {
+  e.preventDefault();
+  galleryZoom(e.deltaY < 0 ? 0.15 : -0.15);
+}, { passive: false });
+
+// Drag to pan
+galleryModalContainer.addEventListener('mousedown', e => {
+  if (e.button !== 0) return;
+  gDragging = true; gStartX = e.clientX - gTransX; gStartY = e.clientY - gTransY;
+  galleryModalContainer.classList.add('dragging');
+  galleryModalImg.style.transition = 'none';
 });
-editModal.addEventListener('click', (e) => {
-  if (e.target === editModal) closeEdit();
+window.addEventListener('mousemove', e => {
+  if (!gDragging) return;
+  gTransX = e.clientX - gStartX; gTransY = e.clientY - gStartY;
+  galleryUpdateTransform();
 });
-addModal.addEventListener('click', (e) => {
-  if (e.target === addModal) closeAdd();
+window.addEventListener('mouseup', () => {
+  if (!gDragging) return;
+  gDragging = false;
+  galleryModalContainer.classList.remove('dragging');
+  galleryModalImg.style.transition = 'transform .15s ease';
 });
 
+// Double-click to toggle zoom
+galleryModalContainer.addEventListener('dblclick', () => {
+  if (gScale > 1.1) { galleryResetView(); } else { gScale = 2.5; galleryUpdateTransform(); }
+});
+
+// Close on clicking background (not image area while dragging)
+galleryModalContainer.addEventListener('click', e => {
+  if (e.target === galleryModalContainer && !gDragging && gScale <= 1.01 && Math.abs(gTransX) < 5 && Math.abs(gTransY) < 5) {
+    closeGalleryModal();
+  }
+});
+
+async function copyGalleryImage(src) {
+  try {
+    const res = await fetch(src);
+    const blob = await res.blob();
+    const pngBlob = blob.type === 'image/png' ? blob : await convertToPng(blob);
+    await navigator.clipboard.write([
+      new ClipboardItem({ 'image/png': pngBlob })
+    ]);
+    setStatus('图片已复制到剪贴板');
+  } catch (e) {
+    setStatus('复制失败：' + e.message, 'error');
+  }
+}
+
+function convertToPng(blob) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = img.width;
+      canvas.height = img.height;
+      canvas.getContext('2d').drawImage(img, 0, 0);
+      canvas.toBlob(b => b ? resolve(b) : reject(new Error('转换失败')), 'image/png');
+    };
+    img.onerror = reject;
+    img.src = URL.createObjectURL(blob);
+  });
+}
+
+document.getElementById('btnRefreshGallery').onclick = loadGallery;
+document.getElementById('btnOpenImageDir').onclick = async () => {
+  try {
+    const json = await apiJSON('/api/open-image-dir', { method: 'POST' });
+    if (json.code !== 0) { setStatus(json.msg, 'error'); return; }
+    setStatus('已打开目录');
+  } catch (e) {
+    setStatus('打开目录失败：' + e.message, 'error');
+  }
+};
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && galleryModalEl.classList.contains('open')) closeGalleryModal();
+});
+
+/* === Init === */
 startLogPolling();
 loadLogs();
 loadPeople();
+loadBatchCounts();
+loadGallery();
 </script>
 </body>
 </html>

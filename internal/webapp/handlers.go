@@ -9,9 +9,15 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
+	"runtime"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 )
@@ -129,21 +135,41 @@ func (a *App) handleUploadOCR(c *gin.Context) {
 		return
 	}
 
-	// Parse records
-	records := ParseOCRRecords(ocrResult.OCRText)
+	// Prefer box-based parsing when items are available; fall back to flat text.
+	var records []ParsedRecord
+	if len(ocrResult.Items) > 0 {
+		records = ParseOCRRecordsWithBoxes(ocrResult.Items)
+		records = rescoreDigits(a.ocr, img, records)
+	}
+	if len(records) == 0 {
+		records = ParseOCRRecords(ocrResult.OCRText)
+	}
 	if len(records) == 0 {
 		// Fallback to single record if parse fails
 		name := strings.TrimSpace(ocrResult.Name)
+		count := strings.TrimSpace(ocrResult.OCRText)
+
+		isNoise := false
 		if name == "" {
 			name = "unknown"
+		} else if regexp.MustCompile(`^\d+$`).MatchString(name) {
+			isNoise = true
+		} else if utf8.RuneCountInString(name) <= 1 {
+			isNoise = true
+		} else if regexp.MustCompile(`^[_\-\.、，。；！？\s®]+$`).MatchString(name) {
+			isNoise = true
 		}
-		records = append(records, ParsedRecord{Name: name, Count: ocrResult.OCRText})
+
+		if !isNoise {
+			records = append(records, ParsedRecord{Name: name, Count: count})
+		}
 	}
 
 	var last Record
 	var addedCount int
 	for _, rec := range records {
-		r, err := a.store.Add(rec.Name, rec.Count, savePath, customTime)
+		name := a.store.MatchKnownName(rec.Name, rosterMatchThreshold)
+		r, err := a.store.Add(name, rec.Count, savePath, customTime)
 		if err != nil {
 			log.Printf("save record failed: %v", err)
 			continue
@@ -166,6 +192,7 @@ func (a *App) handleUploadOCR(c *gin.Context) {
 		"path":     savePath,
 		"ocr_text": last.OCRText,
 	})
+	a.triggerPush()
 }
 
 func (a *App) handleOCR(c *gin.Context) {
@@ -212,6 +239,7 @@ func (a *App) handleOCR(c *gin.Context) {
 			"added": len(result.Rows),
 			"path":  result.ScreenshotPath,
 		})
+		a.triggerPush()
 		return
 	}
 
@@ -230,19 +258,43 @@ func (a *App) handleOCR(c *gin.Context) {
 		return
 	}
 
-	records := ParseOCRRecords(ocrResult.OCRText)
+	var records []ParsedRecord
+	if len(ocrResult.Items) > 0 {
+		records = ParseOCRRecordsWithBoxes(ocrResult.Items)
+		records = rescoreDigits(a.ocr, img, records)
+	}
 	if len(records) == 0 {
+		records = ParseOCRRecords(ocrResult.OCRText)
+	}
+	if len(records) == 0 {
+		// If ParseOCRRecords couldn't find any "name count" pairs, fallback to basic logic
+		// But still apply noise filters
 		name := strings.TrimSpace(ocrResult.Name)
+		count := strings.TrimSpace(ocrResult.OCRText)
+
+		// Filter out noise even in fallback mode
+		isNoise := false
 		if name == "" {
 			name = "unknown"
+		} else if regexp.MustCompile(`^\d+$`).MatchString(name) {
+			isNoise = true
+		} else if utf8.RuneCountInString(name) <= 1 {
+			isNoise = true
+		} else if regexp.MustCompile(`^[_\-\.、，。；！？\s®]+$`).MatchString(name) {
+			// If name is purely symbols/punctuation/noise
+			isNoise = true
 		}
-		records = append(records, ParsedRecord{Name: name, Count: ocrResult.OCRText})
+
+		if !isNoise {
+			records = append(records, ParsedRecord{Name: name, Count: count})
+		}
 	}
 
 	var last Record
 	var addedCount int
 	for _, rec := range records {
-		r, err := a.store.Add(rec.Name, rec.Count, path, time.Time{})
+		name := a.store.MatchKnownName(rec.Name, rosterMatchThreshold)
+		r, err := a.store.Add(name, rec.Count, path, time.Time{})
 		if err != nil {
 			log.Printf("save record failed: %v", err)
 			continue
@@ -258,6 +310,7 @@ func (a *App) handleOCR(c *gin.Context) {
 
 	AddUILog("识别完成：新增 %d 条记录", addedCount)
 	ok(c, last)
+	a.triggerPush()
 }
 
 func (a *App) handleLogs(c *gin.Context) {
@@ -351,6 +404,7 @@ func (a *App) handleUpdate(c *gin.Context) {
 		return
 	}
 	ok(c, record)
+	a.triggerPush()
 }
 
 func (a *App) handleBatchDelete(c *gin.Context) {
@@ -364,6 +418,7 @@ func (a *App) handleBatchDelete(c *gin.Context) {
 		return
 	}
 	ok(c, gin.H{"deleted": len(req.IDs)})
+	a.triggerPush()
 }
 
 func (a *App) handleBatchReset(c *gin.Context) {
@@ -377,6 +432,7 @@ func (a *App) handleBatchReset(c *gin.Context) {
 		return
 	}
 	ok(c, gin.H{"reset": len(req.IDs)})
+	a.triggerPush()
 }
 
 func (a *App) handleBatchExport(c *gin.Context) {
@@ -396,6 +452,202 @@ func (a *App) handleClearAll(c *gin.Context) {
 	}
 	AddUILog("已执行一键清空全部数据")
 	ok(c, gin.H{"cleared": true})
+	a.triggerPush()
+}
+
+func (a *App) handleClearBatch(c *gin.Context) {
+	var req struct {
+		Count int `json:"count"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		fail(c, http.StatusBadRequest, 4001, "请求参数错误")
+		return
+	}
+	if req.Count <= 0 {
+		fail(c, http.StatusBadRequest, 4002, "批次号必须大于0")
+		return
+	}
+	deleted, err := a.store.DeleteByBatchCount(req.Count)
+	if err != nil {
+		fail(c, http.StatusInternalServerError, 5006, "清空批次数据失败")
+		return
+	}
+	AddUILog("已清空第 %d 批次数据，共删除 %d 条记录", req.Count, deleted)
+	ok(c, gin.H{"deleted": deleted, "batch": req.Count})
+	a.triggerPush()
+}
+
+func (a *App) handleBatchCounts(c *gin.Context) {
+	ok(c, gin.H{"items": a.store.DistinctBatchCounts()})
+}
+
+type galleryImage struct {
+	Name string `json:"name"`
+	Path string `json:"path"` // relative: "screenshots/xxx.png" or "uploads/xxx.png"
+	Time string `json:"time"` // RFC3339
+}
+
+func (a *App) handleGallery(c *gin.Context) {
+	baseDir := filepath.Dir(filepath.Dir(a.dataPath)) // project root (parent of data/)
+	groups := make(map[string][]galleryImage)
+
+	// Scan project root for YYYYMMDD.png files
+	entries, err := os.ReadDir(baseDir)
+	if err == nil {
+		for _, e := range entries {
+			if e.IsDir() || !isImageFile(e.Name()) {
+				continue
+			}
+			name := e.Name()
+			base := strings.TrimSuffix(name, filepath.Ext(name))
+			// Match YYYYMMDD format
+			if len(base) == 8 {
+				if t, err := time.Parse("20060102", base); err == nil {
+					date := t.Format("2006-01-02")
+					groups[date] = append(groups[date], galleryImage{
+						Name: name,
+						Path: "root/" + name,
+						Time: t.Format(time.RFC3339),
+					})
+					continue
+				}
+			}
+		}
+	}
+
+	// Also scan data/screenshots/ and data/uploads/
+	dataDir := filepath.Dir(a.dataPath)
+	scanDir := func(dir, prefix string) {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return
+		}
+		for _, e := range entries {
+			if e.IsDir() || !isImageFile(e.Name()) {
+				continue
+			}
+			name := e.Name()
+			var date string
+			var ts time.Time
+			base := strings.TrimSuffix(name, filepath.Ext(name))
+
+			// Try YYYYMMDD prefix
+			if len(base) >= 8 {
+				if t, err := time.Parse("20060102", base[:8]); err == nil {
+					date = t.Format("2006-01-02")
+					ts = t
+				}
+			}
+			// Try UnixNano
+			if date == "" {
+				if nano, err := strconv.ParseInt(base, 10, 64); err == nil && nano > 1e18 {
+					ts = time.Unix(0, nano)
+					date = ts.Format("2006-01-02")
+				}
+			}
+			// Fallback to file mod time
+			if date == "" {
+				if info, err := e.Info(); err == nil {
+					ts = info.ModTime()
+					date = ts.Format("2006-01-02")
+				}
+			}
+			if date == "" {
+				continue
+			}
+			groups[date] = append(groups[date], galleryImage{
+				Name: name,
+				Path: prefix + name,
+				Time: ts.Format(time.RFC3339),
+			})
+		}
+	}
+	scanDir(filepath.Join(dataDir, "screenshots"), "screenshots/")
+	scanDir(filepath.Join(dataDir, "uploads"), "uploads/")
+
+	// Sort dates descending
+	dates := make([]string, 0, len(groups))
+	for d := range groups {
+		dates = append(dates, d)
+	}
+	sort.Sort(sort.Reverse(sort.StringSlice(dates)))
+
+	// Sort images within each date descending by time
+	for _, imgs := range groups {
+		sort.Slice(imgs, func(i, j int) bool {
+			return imgs[i].Time > imgs[j].Time
+		})
+	}
+
+	ok(c, gin.H{"dates": dates, "images": groups})
+}
+
+func (a *App) handleServeImage(c *gin.Context) {
+	relPath := c.Query("path")
+	if relPath == "" {
+		fail(c, http.StatusBadRequest, 4001, "path参数不能为空")
+		return
+	}
+
+	// Determine base directory based on prefix
+	var absPath string
+	baseDir := filepath.Dir(filepath.Dir(a.dataPath)) // project root
+	dataDir := filepath.Dir(a.dataPath)
+
+	switch {
+	case strings.HasPrefix(relPath, "root/"):
+		absPath = filepath.Join(baseDir, filepath.FromSlash(strings.TrimPrefix(relPath, "root/")))
+	case strings.HasPrefix(relPath, "screenshots/"):
+		absPath = filepath.Join(dataDir, filepath.FromSlash(relPath))
+	case strings.HasPrefix(relPath, "uploads/"):
+		absPath = filepath.Join(dataDir, filepath.FromSlash(relPath))
+	default:
+		fail(c, http.StatusForbidden, 4003, "不允许访问该路径")
+		return
+	}
+
+	// Prevent path traversal
+	absPath = filepath.Clean(absPath)
+	allowedRoots := []string{
+		filepath.Clean(baseDir) + string(filepath.Separator),
+		filepath.Clean(dataDir) + string(filepath.Separator),
+	}
+	allowed := false
+	for _, root := range allowedRoots {
+		if strings.HasPrefix(absPath, root) {
+			allowed = true
+			break
+		}
+	}
+	if !allowed {
+		fail(c, http.StatusForbidden, 4003, "不允许访问该路径")
+		return
+	}
+
+	c.File(absPath)
+}
+
+func (a *App) handleOpenImageDir(c *gin.Context) {
+	baseDir := filepath.Dir(filepath.Dir(a.dataPath))
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "windows":
+		cmd = exec.Command("explorer", baseDir)
+	case "darwin":
+		cmd = exec.Command("open", baseDir)
+	default:
+		cmd = exec.Command("xdg-open", baseDir)
+	}
+	if err := cmd.Start(); err != nil {
+		fail(c, http.StatusInternalServerError, 5010, "打开目录失败: "+err.Error())
+		return
+	}
+	ok(c, gin.H{"opened": baseDir})
+}
+
+func isImageFile(name string) bool {
+	ext := strings.ToLower(filepath.Ext(name))
+	return ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".gif" || ext == ".webp" || ext == ".bmp"
 }
 
 func (a *App) handleManualAdd(c *gin.Context) {
@@ -416,4 +668,5 @@ func (a *App) handleManualAdd(c *gin.Context) {
 	}
 	AddUILog("手动新增记录：%s，count=%d", record.Name, record.Count)
 	ok(c, record)
+	a.triggerPush()
 }

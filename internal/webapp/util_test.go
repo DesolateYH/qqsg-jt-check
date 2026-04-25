@@ -1,19 +1,108 @@
 package webapp
 
 import (
+	"reflect"
 	"testing"
 )
 
-func TestCSVAndIDUtils(t *testing.T) {
-	id1 := newID()
-	id2 := newID()
-	if id1 == id2 || id1 == "" || id2 == "" {
-		t.Fatalf("id generation failed")
+func TestParseOCRRecordsWithBoxes(t *testing.T) {
+	// Two rows, each with a name on the left and a count on the right.
+	// The items are intentionally supplied out of natural reading order to
+	// verify that y-clustering + x-sorting correctly pairs them.
+	items := []OCRItem{
+		// Row 2 first (higher y), count before name, to stress-test ordering.
+		{Text: "33", Confidence: 0.97, Box: mkRect(400, 100, 450, 120)},
+		{Text: "张三", Confidence: 0.95, Box: mkRect(50, 100, 130, 120)},
+		// Row 1 (lower y).
+		{Text: "李四", Confidence: 0.88, Box: mkRect(50, 40, 130, 60)},
+		{Text: "40", Confidence: 0.92, Box: mkRect(400, 40, 450, 60)},
 	}
-	if got := intToString(42); got != "42" {
-		t.Fatalf("intToString failed")
+	got := ParseOCRRecordsWithBoxes(items)
+	want := []struct{ Name, Count string }{
+		{"李四", "40"},
+		{"张三", "33"},
 	}
-	if got := csvEscape("a,b"); got != "\"a,b\"" {
-		t.Fatalf("csvEscape failed")
+	if len(got) != len(want) {
+		t.Fatalf("got %d records, want %d", len(got), len(want))
+	}
+	for i, w := range want {
+		if got[i].Name != w.Name || got[i].Count != w.Count {
+			t.Errorf("row %d: got (%q,%q), want (%q,%q)", i, got[i].Name, got[i].Count, w.Name, w.Count)
+		}
+	}
+	if got[0].CountConfidence != 0.92 || got[1].CountConfidence != 0.97 {
+		t.Errorf("count confidences not carried through: %v / %v", got[0].CountConfidence, got[1].CountConfidence)
+	}
+}
+
+func TestParseOCRRecordsWithBoxesSkipsRowsWithoutDigit(t *testing.T) {
+	items := []OCRItem{
+		{Text: "张三", Confidence: 0.95, Box: mkRect(50, 40, 130, 60)},
+		{Text: "管理员", Confidence: 0.90, Box: mkRect(400, 40, 500, 60)},
+	}
+	got := ParseOCRRecordsWithBoxes(items)
+	if len(got) != 0 {
+		t.Errorf("expected no records (no digit box in row), got %v", got)
+	}
+}
+
+func mkRect(x1, y1, x2, y2 float64) [][]float64 {
+	return [][]float64{{x1, y1}, {x2, y1}, {x2, y2}, {x1, y2}}
+}
+
+func TestParseOCRRecords(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		want []ParsedRecord
+	}{
+		{
+			name: "Normal case",
+			text: "《嫣然 23 _青柠味 22",
+			want: []ParsedRecord{
+				{Name: "《嫣然", Count: "23"},
+				{Name: "_青柠味", Count: "22"},
+			},
+		},
+		{
+			name: "Garbage characters filtered",
+			text: "电 1 M 1 A 1 4 1 3 1 张三 10",
+			want: []ParsedRecord{
+				{Name: "张三", Count: "10"},
+			},
+		},
+		{
+			name: "Names with numbers and symbols are kept intact",
+			text: "User123你好 5 _name_ 6 a.b 7",
+			want: []ParsedRecord{
+				{Name: "User123你好", Count: "5"},
+				{Name: "_name_", Count: "6"},
+				{Name: "a.b", Count: "7"},
+			},
+		},
+		{
+			name: "Timestamps are ignored",
+			text: "2026-03-10 12:34:56 张三 10",
+			want: []ParsedRecord{
+				{Name: "张三", Count: "10"},
+			},
+		},
+		{
+			name: "Digits only names are ignored",
+			text: "4 10 123 5",
+			want: nil,
+		},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := ParseOCRRecords(c.text)
+			if len(got) == 0 && len(c.want) == 0 {
+				return
+			}
+			if !reflect.DeepEqual(got, c.want) {
+				t.Errorf("ParseOCRRecords() = %v, want %v", got, c.want)
+			}
+		})
 	}
 }
