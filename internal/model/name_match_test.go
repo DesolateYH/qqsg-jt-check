@@ -55,3 +55,26 @@ func TestCleanName_Idempotent(t *testing.T) {
 		}
 	}
 }
+
+func TestNormalizeName_AfterCleanName(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"strips_jp_bracket", "《嫣然", "嫣然"},
+		{"strips_letter_tail_then_lowercase", "i琴师I", "琴师"},
+		{"keeps_4digit_id_with_confusable_map", "伟伟4188", "伟伟4lbb"},
+		{"strips_kana_and_jp_comma", "メ馍、蘿へ", "馍蘿"},
+		{"empty_stays_empty", "", ""},
+		{"all_decoration_falls_back_then_normalizes", "、《》…", "、《》…"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := NormalizeName(c.in)
+			if got != c.want {
+				t.Fatalf("NormalizeName(%q) = %q, want %q", c.in, got, c.want)
+			}
+		})
+	}
+}

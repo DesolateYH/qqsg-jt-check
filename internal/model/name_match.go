@@ -6,7 +6,8 @@ import (
 )
 
 func NormalizeName(name string) string {
-	s := strings.TrimSpace(strings.ToLower(name))
+	s := CleanName(name)
+	s = strings.TrimSpace(strings.ToLower(s))
 	if s == "" {
 		return ""
 	}
