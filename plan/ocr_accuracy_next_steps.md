@@ -115,8 +115,15 @@ go test ./internal/webapp -run TestOCRAccuracy -v
 - `20260418.png`：name_exact=____, name_norm=____, count_exact=____, row_recall=____
 - `20260417.png`：name_exact=____, name_norm=____, count_exact=____, row_recall=____
 
-### 基线 B：（后续每次调参后的结果）
+### 基线 B：CleanName + 自动 alias rekey 上线后 (2026-04-26)
 
-- 改了什么：____
-- 测试时间：____
-- 指标：____
+- 改了什么：新增 `model.CleanName`，`NormalizeName` 内部接入；`ParseOCRRecords*`
+  入库前清洗；`handlers.go` 两处 fallback 也清洗；`Store.Load` 自动 rekey alias
+  并修正 `Reload()` 的 `s.aliases` 累积；`internal/model` 3/3 PASS，
+  `internal/webapp` 24 PASS / 1 SKIP（TestOCRAccuracy）
+- 测试时间：2026-04-26
+- TestOCRAccuracy：skipped — Python OCR service not reachable on 127.0.0.1:8000
+  （truth CSVs 尚未创建，且 OCR 服务未运行）。
+  若要建立可量化基线，需先完成 Step 1（PaddleOCR 升级并启动服务），
+  再按 Step 2 在 `tests/ocr_truth/` 下放置 CSV 真值文件，然后重跑：
+  `go test ./internal/webapp/ -run TestOCRAccuracy -v`
