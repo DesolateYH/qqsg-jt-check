@@ -1,9 +1,13 @@
 package webapp
 
 import (
+	"encoding/json"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"qqsg-jt-check/internal/model"
 )
 
 func newTestStore(t *testing.T) *Store {
@@ -278,5 +282,81 @@ func TestStoreNoChangeSortUsesLatestUpdatedAsSecondary(t *testing.T) {
 	}
 	if res.Items[0].Name != "赵九" {
 		t.Fatalf("expect newer updated person first, got %s", res.Items[0].Name)
+	}
+}
+
+func TestLoadRekeysAliases(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "records.json")
+
+	// Persist a store snapshot whose aliases use a stale NormalizedName
+	// (computed before CleanName was added).
+	persisted := model.PersistedData{
+		Records: []Record{
+			{ID: "r1", Name: "《嫣然", OCRText: "40", Count: 1,
+				CreatedAt: time.Now(), UpdatedAt: time.Now()},
+		},
+		Aliases: []NameAlias{
+			{
+				AliasName:      "《嫣然",
+				NormalizedName: "《嫣然", // stale: pre-CleanName key
+				CanonicalName:  "《嫣然",
+				HitCount:       3,
+				LastScore:      1.0,
+				UpdatedAt:      time.Now(),
+			},
+		},
+	}
+	b, err := json.Marshal(persisted)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	s := NewStore(path)
+	if err := s.Load(); err != nil {
+		t.Fatalf("load: %v", err)
+	}
+
+	freshNorm := normalizeName("《嫣然") // expect "嫣然"
+	if freshNorm == "" {
+		t.Fatalf("normalizeName empty")
+	}
+	canonical, ok := s.aliasToCanonical[freshNorm]
+	if !ok {
+		t.Fatalf("alias not rekeyed: aliasToCanonical[%q] missing", freshNorm)
+	}
+	if canonical != "《嫣然" {
+		t.Fatalf("canonical = %q, want %q", canonical, "《嫣然")
+	}
+	// Stale key should be gone.
+	if _, ok := s.aliasToCanonical["《嫣然"]; ok {
+		t.Fatalf("stale alias key %q still present", "《嫣然")
+	}
+}
+
+func TestResolveCanonical_OldNameMatchesNew(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "records.json")
+	s := NewStore(path)
+	if err := s.Load(); err != nil {
+		t.Fatalf("load: %v", err)
+	}
+
+	// Step 1: insert a record under the OLD bracketed name.
+	if _, err := s.Add("《嫣然", "40", "/tmp/a.png"); err != nil {
+		t.Fatalf("add 1: %v", err)
+	}
+	// Step 2: insert what OCR would now produce — the cleaned name.
+	added, err := s.Add("嫣然", "41", "/tmp/b.png")
+	if err != nil {
+		t.Fatalf("add 2: %v", err)
+	}
+	// Add should have routed the new name through alias-merge to the
+	// existing canonical.
+	if added.Name != "《嫣然" {
+		t.Fatalf("new record canonical = %q, want %q (auto-merge to old canonical)", added.Name, "《嫣然")
 	}
 }

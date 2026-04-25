@@ -66,11 +66,16 @@ func (s *Store) Load() error {
 	s.aliases = make(map[string]NameAlias, len(storeData.Aliases))
 	for i := range storeData.Aliases {
 		alias := storeData.Aliases[i]
-		if alias.NormalizedName == "" {
+		// Recompute key with current NormalizeName so the in-memory index
+		// survives CleanName / NormalizeName upgrades. The persisted
+		// NormalizedName field is treated as a stale cache.
+		freshNorm := normalizeName(alias.AliasName)
+		if freshNorm == "" {
 			continue
 		}
-		s.aliasToCanonical[alias.NormalizedName] = alias.CanonicalName
-		s.aliases[alias.NormalizedName] = alias
+		alias.NormalizedName = freshNorm
+		s.aliasToCanonical[freshNorm] = alias.CanonicalName
+		s.aliases[freshNorm] = alias
 	}
 	s.mergeAudits = storeData.MergeAudits
 	s.rebuildCounterLocked()
