@@ -91,10 +91,12 @@
     .btn-danger:hover { background: #d63031; }
     .btn-ghost { background: transparent; color: #4c8bf5; padding: 0 8px; height: 28px; font-size: 12px; }
     .btn-ghost:hover { background: rgba(76,139,245,.08); }
+    .btn-ghost svg { transition: transform .15s ease; }
+    .btn-ghost:hover svg { transform: scale(1.15); }
     .btn-sm { height: 28px; padding: 0 10px; font-size: 12px; }
 
     /* === Data Table === */
-    .table-wrap { overflow-x: auto; }
+    .table-wrap { overflow-x: auto; max-height: calc(100vh - 200px); }
     .data-table { width: 100%; border-collapse: collapse; }
     .data-table th { background: #f8f9fb; padding: 10px 14px; text-align: left; font-size: 12px; font-weight: 600; color: #7b8a9a; text-transform: uppercase; letter-spacing: .3px; border-bottom: 2px solid #e8ecf1; cursor: pointer; user-select: none; position: sticky; top: 0; z-index: 1; white-space: nowrap; }
     .data-table th:hover { background: #eef0f4; color: #4a5568; }
@@ -144,6 +146,10 @@
     .gap-sm { gap: 8px; }
     .mt-sm { margin-top: 8px; }
     .hidden { display: none !important; }
+    .no-select { user-select: none !important; }
+
+    /* === Selection Box === */
+    .selection-box { position: fixed; background: rgba(76, 139, 245, 0.15); border: 1px solid rgba(76, 139, 245, 0.6); pointer-events: none; z-index: 9999; display: none; }
 
     /* === Gallery === */
     .date-pills { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
@@ -336,6 +342,9 @@
                 <input id="unchangedDays" type="number" min="2" step="1" placeholder="最近N批次未变化" class="form-input" style="width:170px;" />
                 <button id="btnFilter" class="btn btn-primary">查询</button>
                 <span id="totalInfo" class="text-muted"></span>
+                <div class="divider-v"></div>
+                <button id="btnSelectUnchanged" class="btn btn-secondary">选未变化</button>
+                <button id="btnCopySelected" class="btn btn-secondary">复制选中</button>
               </div>
               <div class="toolbar-right">
                 <button id="btnManualAdd" class="btn btn-secondary">手动加人</button>
@@ -356,6 +365,7 @@
             <table class="data-table">
               <thead>
                 <tr>
+                  <th style="width: 40px; text-align: center;"><input type="checkbox" id="selectAllCheckbox" onchange="toggleSelectAll(this.checked)" /></th>
                   <th onclick="toggleSort('name')">角色名 <span id="sort_name" class="sort-icon"></span></th>
                   <th onclick="toggleSort('current_batch')">最新日期次数 <span id="sort_current_batch" class="sort-icon"></span></th>
                   <th onclick="toggleSort('previous_batch')">上一日期次数 <span id="sort_previous_batch" class="sort-icon"></span></th>
@@ -464,6 +474,9 @@
     </div>
   </div>
 
+  <!-- Selection Box -->
+  <div id="selectionBox" class="selection-box"></div>
+
 <script>
 /* === State === */
 const state = { total: 0, sortBy: 'last_updated', order: 'desc' };
@@ -556,7 +569,7 @@ async function loadPeople() {
     q += `&unchanged_days=${unchangedDays}`;
   }
 
-  tbody.innerHTML = '<tr><td colspan="7" class="empty-state">加载中...</td></tr>';
+  tbody.innerHTML = '<tr><td colspan="8" class="empty-state">加载中...</td></tr>';
   updateSortIcons();
   try {
     const json = await apiJSON('/api/people' + q);
@@ -571,14 +584,17 @@ async function loadPeople() {
     renderPeople(items);
   } catch (_) {
     setStatus('加载失败', 'error');
-    tbody.innerHTML = '<tr><td colspan="7" class="empty-state" style="color:#e74c3c;">加载失败</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="8" class="empty-state" style="color:#e74c3c;">加载失败</td></tr>';
   }
 }
 
 function renderPeople(items) {
   tbody.innerHTML = '';
+  const selectAllCb = document.getElementById('selectAllCheckbox');
+  if (selectAllCb) selectAllCb.checked = false;
+
   if (!items.length) {
-    tbody.innerHTML = '<tr><td colspan="7" class="empty-state">暂无数据</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="8" class="empty-state">暂无数据</td></tr>';
     return;
   }
   items.forEach(row => {
@@ -587,8 +603,19 @@ function renderPeople(items) {
     const streakDisplay = streak >= 2
       ? `<span style="color:#e74c3c;font-weight:600;">${streak}</span>`
       : `<span>${streak}</span>`;
+    const escapedName = (row.name || '').replace(/'/g, "\\'").replace(/"/g, '&quot;');
     tr.innerHTML = `
-      <td><button class="name-link" onclick="openDetail('${encodeURIComponent(row.name)}', '${(row.name || '').replace(/'/g, "\\'")}')">${row.name}</button></td>
+      <td style="text-align: center;">
+        <input type="checkbox" class="row-checkbox" value="${escapedName}" data-unchanged="${row.no_change ? 'true' : 'false'}" onchange="updateSelectAllState()" />
+      </td>
+      <td>
+        <div style="display:flex; align-items:center; gap: 6px;">
+          <button class="name-link" onclick="openDetail('${encodeURIComponent(row.name)}', '${escapedName}')">${row.name}</button>
+          <button class="btn-ghost" title="复制名字" onclick="copyText('${escapedName}')" style="padding: 2px; height: auto; color: #7b8a9a;">
+            <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+          </button>
+        </div>
+      </td>
       <td>${row.current_batch || '-'}</td>
       <td>${row.previous_batch || '-'}</td>
       <td>${renderStatus(row)}</td>
@@ -599,6 +626,142 @@ function renderPeople(items) {
     tbody.appendChild(tr);
   });
 }
+
+/* === Selection & Copy === */
+async function copyText(text) {
+  try {
+    const unescaped = text.replace(/&quot;/g, '"');
+    await navigator.clipboard.writeText(unescaped);
+    setStatus('名字已复制到剪贴板');
+  } catch (e) {
+    setStatus('复制失败：' + e.message, 'error');
+  }
+}
+
+function toggleSelectAll(checked) {
+  const checkboxes = document.querySelectorAll('.row-checkbox');
+  checkboxes.forEach(cb => cb.checked = checked);
+}
+
+function updateSelectAllState() {
+  const checkboxes = document.querySelectorAll('.row-checkbox');
+  const selectAllCb = document.getElementById('selectAllCheckbox');
+  if (!selectAllCb || checkboxes.length === 0) return;
+  const allChecked = Array.from(checkboxes).every(cb => cb.checked);
+  const someChecked = Array.from(checkboxes).some(cb => cb.checked);
+  selectAllCb.checked = allChecked;
+  selectAllCb.indeterminate = !allChecked && someChecked;
+}
+
+function selectUnchanged() {
+  const checkboxes = document.querySelectorAll('.row-checkbox');
+  let count = 0;
+  checkboxes.forEach(cb => {
+    if (cb.getAttribute('data-unchanged') === 'true') {
+      cb.checked = true;
+      count++;
+    } else {
+      cb.checked = false;
+    }
+  });
+  updateSelectAllState();
+  if (count > 0) {
+    setStatus(`已选中 ${count} 个未变化的人员`);
+  } else {
+    setStatus('没有未变化的人员');
+  }
+}
+
+async function copySelected() {
+  const checkboxes = document.querySelectorAll('.row-checkbox:checked');
+  if (checkboxes.length === 0) {
+    setStatus('请先选择要复制的人员', 'error');
+    return;
+  }
+  const names = Array.from(checkboxes).map(cb => cb.value.replace(/&quot;/g, '"'));
+  try {
+    await navigator.clipboard.writeText(names.join('\n'));
+    setStatus(`已成功复制 ${names.length} 个名字`);
+  } catch (e) {
+    setStatus('复制失败：' + e.message, 'error');
+  }
+}
+
+/* === Box Selection === */
+let isBoxSelecting = false;
+let selectStartX = 0;
+let selectStartY = 0;
+const selectionBoxEl = document.getElementById('selectionBox');
+
+tbody.addEventListener('mousedown', e => {
+  if (e.button !== 0) return;
+  const targetTag = e.target.tagName.toLowerCase();
+  const isInteractive = ['button', 'input', 'a', 'svg', 'path'].includes(targetTag) || e.target.closest('.btn-ghost') || e.target.closest('.name-link');
+  if (isInteractive) return;
+
+  isBoxSelecting = true;
+  selectStartX = e.clientX;
+  selectStartY = e.clientY;
+  selectionBoxEl.style.left = selectStartX + 'px';
+  selectionBoxEl.style.top = selectStartY + 'px';
+  selectionBoxEl.style.width = '0px';
+  selectionBoxEl.style.height = '0px';
+  document.body.classList.add('no-select');
+});
+
+window.addEventListener('mousemove', e => {
+  if (!isBoxSelecting) return;
+  const currentX = e.clientX;
+  const currentY = e.clientY;
+  
+  if (Math.abs(currentX - selectStartX) > 3 || Math.abs(currentY - selectStartY) > 3) {
+    selectionBoxEl.style.display = 'block';
+  }
+
+  const left = Math.min(currentX, selectStartX);
+  const top = Math.min(currentY, selectStartY);
+  const width = Math.abs(currentX - selectStartX);
+  const height = Math.abs(currentY - selectStartY);
+
+  selectionBoxEl.style.left = left + 'px';
+  selectionBoxEl.style.top = top + 'px';
+  selectionBoxEl.style.width = width + 'px';
+  selectionBoxEl.style.height = height + 'px';
+});
+
+window.addEventListener('mouseup', e => {
+  if (!isBoxSelecting) return;
+  isBoxSelecting = false;
+  document.body.classList.remove('no-select');
+
+  const boxRect = selectionBoxEl.getBoundingClientRect();
+  selectionBoxEl.style.display = 'none';
+
+  if (boxRect.width === 0 || boxRect.height === 0) return;
+
+  const rows = tbody.querySelectorAll('tr');
+  let selectedCount = 0;
+  rows.forEach(tr => {
+    const trRect = tr.getBoundingClientRect();
+    const intersect = !(
+      trRect.right < boxRect.left || 
+      trRect.left > boxRect.right || 
+      trRect.bottom < boxRect.top || 
+      trRect.top > boxRect.bottom
+    );
+    if (intersect) {
+      const cb = tr.querySelector('.row-checkbox');
+      if (cb && !cb.checked) {
+        cb.checked = true;
+        selectedCount++;
+      }
+    }
+  });
+
+  if (selectedCount > 0) {
+    updateSelectAllState();
+  }
+});
 
 /* === Detail Modal === */
 function openDetail(encodedName, displayName) {
@@ -821,6 +984,8 @@ document.getElementById('btnUpload').onclick = async () => {
 
 document.getElementById('uploadDate').valueAsDate = new Date();
 document.getElementById('btnFilter').onclick = loadPeople;
+document.getElementById('btnSelectUnchanged').onclick = selectUnchanged;
+document.getElementById('btnCopySelected').onclick = copySelected;
 document.getElementById('btnRefreshLogs').onclick = loadLogs;
 document.getElementById('btnManualAdd').onclick = openAdd;
 document.getElementById('btnClearBatch').onclick = clearBatch;
