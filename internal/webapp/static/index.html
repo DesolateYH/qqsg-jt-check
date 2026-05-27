@@ -96,7 +96,7 @@
     .btn-sm { height: 28px; padding: 0 10px; font-size: 12px; }
 
     /* === Data Table === */
-    .table-wrap { overflow-x: auto; max-height: calc(100vh - 200px); }
+    .table-wrap { overflow: auto; max-height: calc(100vh - 200px); }
     .data-table { width: 100%; border-collapse: collapse; }
     .data-table th { background: #f8f9fb; padding: 10px 14px; text-align: left; font-size: 12px; font-weight: 600; color: #7b8a9a; text-transform: uppercase; letter-spacing: .3px; border-bottom: 2px solid #e8ecf1; cursor: pointer; user-select: none; position: sticky; top: 0; z-index: 1; white-space: nowrap; }
     .data-table th:hover { background: #eef0f4; color: #4a5568; }
@@ -343,7 +343,7 @@
                 <button id="btnFilter" class="btn btn-primary">查询</button>
                 <span id="totalInfo" class="text-muted"></span>
                 <div class="divider-v"></div>
-                <button id="btnSelectUnchanged" class="btn btn-secondary">选未变化</button>
+                <button id="btnSelectUnchanged" class="btn btn-secondary">选最新日期未变化</button>
                 <button id="btnCopySelected" class="btn btn-secondary">复制选中</button>
               </div>
               <div class="toolbar-right">
@@ -371,6 +371,7 @@
                   <th onclick="toggleSort('previous_batch')">上一日期次数 <span id="sort_previous_batch" class="sort-icon"></span></th>
                   <th onclick="toggleSort('no_change')">变化状态 <span id="sort_no_change" class="sort-icon"></span></th>
                   <th onclick="toggleSort('unchanged_streak')">连续未变化 <span id="sort_unchanged_streak" class="sort-icon"></span></th>
+                  <th onclick="toggleSort('change_count')">变化数量 <span id="sort_change_count" class="sort-icon"></span></th>
                   <th onclick="toggleSort('last_updated')">最新日期 <span id="sort_last_updated" class="sort-icon"></span></th>
                   <th onclick="toggleSort('batch_total')">日期数量 <span id="sort_batch_total" class="sort-icon"></span></th>
                 </tr>
@@ -535,19 +536,40 @@ function updateStatCards(items) {
 
 /* === Sort === */
 function updateSortIcons() {
-  ['name','current_batch','previous_batch','no_change','unchanged_streak','last_updated','batch_total'].forEach(field => {
+  ['name','current_batch','previous_batch','no_change','unchanged_streak','change_count','last_updated','batch_total'].forEach(field => {
     const el = document.getElementById('sort_' + field);
     if (!el) return;
-    el.textContent = state.sortBy === field ? (state.order === 'asc' ? '\u2191' : '\u2193') : '';
+    if (state.sortBy === field) {
+      if (field === 'no_change') {
+        if (state.order === 'changed_first') el.textContent = ' (有变化)';
+        else if (state.order === 'unchanged_first') el.textContent = ' (未变化)';
+        else if (state.order === 'first_record_first') el.textContent = ' (首次)';
+        else el.textContent = '\u2193';
+      } else {
+        el.textContent = state.order === 'asc' ? '\u2191' : '\u2193';
+      }
+    } else {
+      el.textContent = '';
+    }
   });
 }
 
 function toggleSort(field) {
   if (state.sortBy === field) {
-    state.order = state.order === 'asc' ? 'desc' : 'asc';
+    if (field === 'no_change') {
+      if (state.order === 'changed_first') state.order = 'unchanged_first';
+      else if (state.order === 'unchanged_first') state.order = 'first_record_first';
+      else state.order = 'changed_first';
+    } else {
+      state.order = state.order === 'asc' ? 'desc' : 'asc';
+    }
   } else {
     state.sortBy = field;
-    state.order = 'desc';
+    if (field === 'no_change') {
+      state.order = 'changed_first';
+    } else {
+      state.order = 'desc';
+    }
   }
   loadPeople();
 }
@@ -569,7 +591,9 @@ async function loadPeople() {
     q += `&unchanged_days=${unchangedDays}`;
   }
 
-  tbody.innerHTML = '<tr><td colspan="8" class="empty-state">加载中...</td></tr>';
+  const tableWrap = document.querySelector('.table-wrap');
+  const currentScrollTop = tableWrap ? tableWrap.scrollTop : 0;
+
   updateSortIcons();
   try {
     const json = await apiJSON('/api/people' + q);
@@ -582,9 +606,13 @@ async function loadPeople() {
     document.getElementById('totalInfo').textContent = `共 ${state.total} 人`;
     updateStatCards(items);
     renderPeople(items);
+
+    if (tableWrap) {
+      tableWrap.scrollTop = currentScrollTop;
+    }
   } catch (_) {
     setStatus('加载失败', 'error');
-    tbody.innerHTML = '<tr><td colspan="8" class="empty-state" style="color:#e74c3c;">加载失败</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="9" class="empty-state" style="color:#e74c3c;">加载失败</td></tr>';
   }
 }
 
@@ -594,7 +622,7 @@ function renderPeople(items) {
   if (selectAllCb) selectAllCb.checked = false;
 
   if (!items.length) {
-    tbody.innerHTML = '<tr><td colspan="8" class="empty-state">暂无数据</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="9" class="empty-state">暂无数据</td></tr>';
     return;
   }
   items.forEach(row => {
@@ -606,7 +634,7 @@ function renderPeople(items) {
     const escapedName = (row.name || '').replace(/'/g, "\\'").replace(/"/g, '&quot;');
     tr.innerHTML = `
       <td style="text-align: center;">
-        <input type="checkbox" class="row-checkbox" value="${escapedName}" data-unchanged="${row.no_change ? 'true' : 'false'}" onchange="updateSelectAllState()" />
+        <input type="checkbox" class="row-checkbox" value="${escapedName}" data-unchanged="${row.no_change ? 'true' : 'false'}" data-last-updated="${row.last_updated || ''}" onchange="updateSelectAllState()" />
       </td>
       <td>
         <div style="display:flex; align-items:center; gap: 6px;">
@@ -620,6 +648,7 @@ function renderPeople(items) {
       <td>${row.previous_batch || '-'}</td>
       <td>${renderStatus(row)}</td>
       <td>${streakDisplay}</td>
+      <td>${row.previous_batch ? row.change_count : '-'}</td>
       <td>${formatDate(row.last_updated)}</td>
       <td>${row.batch_total}</td>
     `;
@@ -654,10 +683,32 @@ function updateSelectAllState() {
 }
 
 function selectUnchanged() {
-  const checkboxes = document.querySelectorAll('.row-checkbox');
+  const checkboxes = Array.from(document.querySelectorAll('.row-checkbox'));
+  let maxDate = '';
+  
+  // 找到表格中所有记录里的最新日期 (YYYY-MM-DD)
+  checkboxes.forEach(cb => {
+    const iso = cb.getAttribute('data-last-updated');
+    if (!iso) return;
+    const d = new Date(iso);
+    const z = n => n < 10 ? '0' + n : n;
+    const dateStr = `${d.getFullYear()}-${z(d.getMonth()+1)}-${z(d.getDate())}`;
+    if (dateStr > maxDate) maxDate = dateStr;
+  });
+
   let count = 0;
   checkboxes.forEach(cb => {
-    if (cb.getAttribute('data-unchanged') === 'true') {
+    const isUnchanged = cb.getAttribute('data-unchanged') === 'true';
+    const iso = cb.getAttribute('data-last-updated');
+    let isLatest = false;
+    if (iso) {
+      const d = new Date(iso);
+      const z = n => n < 10 ? '0' + n : n;
+      const dateStr = `${d.getFullYear()}-${z(d.getMonth()+1)}-${z(d.getDate())}`;
+      isLatest = (dateStr === maxDate);
+    }
+
+    if (isUnchanged && isLatest) {
       cb.checked = true;
       count++;
     } else {
@@ -666,9 +717,9 @@ function selectUnchanged() {
   });
   updateSelectAllState();
   if (count > 0) {
-    setStatus(`已选中 ${count} 个未变化的人员`);
+    setStatus(`已选中 ${count} 个最新日期未变化的人员`);
   } else {
-    setStatus('没有未变化的人员');
+    setStatus('最新日期中没有未变化的人员');
   }
 }
 

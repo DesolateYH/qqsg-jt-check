@@ -64,6 +64,21 @@ func HasUnchangedRecentBatches(records []Record, required int) bool {
 	return true
 }
 
+func CalcChangeCount(currentOCR, previousOCR string) int {
+	if strings.TrimSpace(previousOCR) == "" {
+		return 0
+	}
+	curr, okCurr := TryParseInt(currentOCR)
+	prev, okPrev := TryParseInt(previousOCR)
+	if !okCurr || !okPrev {
+		return 0
+	}
+	if curr >= prev {
+		return curr - prev
+	}
+	return prev - curr
+}
+
 func CalcLastChangeAt(records []Record) time.Time {
 	if len(records) == 0 {
 		return time.Time{}
@@ -235,23 +250,49 @@ func SortPeople(items []PersonSummary, sortBy, order string) {
 			}
 			return items[i].UnchangedStreak > items[j].UnchangedStreak
 		})
-	case "no_change":
+	case "change_count":
 		sort.SliceStable(items, func(i, j int) bool {
-			leftRank := PersonStatusRank(items[i])
-			rightRank := PersonStatusRank(items[j])
-			if leftRank == rightRank {
-				if !items[i].LastUpdated.Equal(items[j].LastUpdated) {
-					return items[i].LastUpdated.After(items[j].LastUpdated)
-				}
+			if items[i].ChangeCount == items[j].ChangeCount {
 				if asc {
 					return items[i].Name < items[j].Name
 				}
 				return items[i].Name > items[j].Name
 			}
 			if asc {
-				return leftRank < rightRank
+				return items[i].ChangeCount < items[j].ChangeCount
 			}
-			return leftRank > rightRank
+			return items[i].ChangeCount > items[j].ChangeCount
+		})
+	case "no_change":
+		sort.SliceStable(items, func(i, j int) bool {
+			leftRank := PersonStatusRank(items[i])
+			rightRank := PersonStatusRank(items[j])
+
+			if order == "changed_first" {
+				if leftRank == 2 && rightRank != 2 { return true }
+				if rightRank == 2 && leftRank != 2 { return false }
+			} else if order == "unchanged_first" {
+				if leftRank == 1 && rightRank != 1 { return true }
+				if rightRank == 1 && leftRank != 1 { return false }
+			} else if order == "first_record_first" {
+				if leftRank == 0 && rightRank != 0 { return true }
+				if rightRank == 0 && leftRank != 0 { return false }
+			} else {
+				if leftRank != rightRank {
+					if asc {
+						return leftRank < rightRank
+					}
+					return leftRank > rightRank
+				}
+			}
+
+			if !items[i].LastUpdated.Equal(items[j].LastUpdated) {
+				return items[i].LastUpdated.After(items[j].LastUpdated)
+			}
+			if asc {
+				return items[i].Name < items[j].Name
+			}
+			return items[i].Name > items[j].Name
 		})
 	default:
 		sort.SliceStable(items, func(i, j int) bool {
