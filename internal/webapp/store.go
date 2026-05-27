@@ -253,6 +253,7 @@ func (s *Store) ListPeople(q ListQuery) PersonListResult {
 			PreviousBatch:   previous,
 			NoChange:        previous != "" && current == previous,
 			UnchangedStreak: model.CalcUnchangedStreak(records),
+			ChangeCount:     model.CalcChangeCount(current, previous),
 			LastUpdated:     latest.UpdatedAt,
 			BatchTotal:      len(records),
 		})

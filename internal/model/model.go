@@ -46,6 +46,7 @@ type PersonSummary struct {
 	PreviousBatch   string    `json:"previous_batch"`
 	NoChange        bool      `json:"no_change"`
 	UnchangedStreak int       `json:"unchanged_streak"`
+	ChangeCount     int       `json:"change_count"`
 	LastUpdated     time.Time `json:"last_updated"`
 	BatchTotal      int       `json:"batch_total"`
 }

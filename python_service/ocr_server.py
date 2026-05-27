@@ -36,10 +36,12 @@ print("PaddleOCR Initialized.")
 SCALE_FACTOR = 2.0
 KERNEL_2x2 = np.ones((2, 2), np.uint8)
 
-# Game screenshots use a single dark background, so the inverted-grayscale
-# pass buys very little and roughly doubles latency. Flip to True if you
-# start seeing missed rows on light-background sources.
-ENABLE_SECONDARY_PASS = False
+# Dilation in _preprocess helps thin Chinese strokes but fuses digit strokes,
+# turning 2↔5 / 6↔8 / 3↔8 ambiguous on the game's narrow sans-serif digits.
+# The thin pass repeats detection without dilation; _merge_items keeps the
+# higher-confidence transcription per region, so digit boxes recover their
+# correct read while name boxes stay on the dilated transcription.
+ENABLE_THIN_PASS = True
 
 
 def _extract_from_result(result, scale_factor):
@@ -94,6 +96,12 @@ def _preprocess(gray, scale_factor=SCALE_FACTOR):
     resized = cv2.resize(gray, (int(w * scale_factor), int(h * scale_factor)), interpolation=cv2.INTER_LINEAR)
     dilated = cv2.dilate(resized, KERNEL_2x2, iterations=1)
     return cv2.cvtColor(dilated, cv2.COLOR_GRAY2BGR)
+
+
+def _preprocess_thin(gray, scale_factor=SCALE_FACTOR):
+    h, w = gray.shape
+    resized = cv2.resize(gray, (int(w * scale_factor), int(h * scale_factor)), interpolation=cv2.INTER_LINEAR)
+    return cv2.cvtColor(resized, cv2.COLOR_GRAY2BGR)
 
 
 def _box_rect(box):
@@ -161,11 +169,11 @@ async def perform_ocr(file: UploadFile = File(...)):
     """
     Receives an image file and returns the recognized text.
 
-    Runs detection+recognition twice with complementary preprocessing
-    (max-channel grayscale, plus an inverted-max-channel pass that handles
-    dark text on light backgrounds). Results are merged by IoU so each
-    visible text region surfaces exactly once with the highest-confidence
-    transcription.
+    Runs detection+recognition twice with complementary preprocessing:
+    a dilated pass tuned for thin Chinese strokes, plus a non-dilated thin
+    pass that preserves digit stroke separation (so 12 doesn't blur into
+    15, etc.). Results are merged by IoU so each visible text region
+    surfaces exactly once with the highest-confidence transcription.
     """
     try:
         contents = await file.read()
@@ -180,14 +188,13 @@ async def perform_ocr(file: UploadFile = File(...)):
         primary_result = ocr.ocr(_preprocess(gray_max))
         extracted_data = _extract_from_result(primary_result, SCALE_FACTOR)
 
-        if ENABLE_SECONDARY_PASS:
+        if ENABLE_THIN_PASS:
             try:
-                gray_inv = 255 - gray_max
-                secondary_result = ocr.ocr(_preprocess(gray_inv))
-                secondary_items = _extract_from_result(secondary_result, SCALE_FACTOR)
-                extracted_data = _merge_items(extracted_data, secondary_items)
-            except Exception as sec_err:
-                print(f"secondary OCR pass failed: {sec_err}")
+                thin_result = ocr.ocr(_preprocess_thin(gray_max))
+                thin_items = _extract_from_result(thin_result, SCALE_FACTOR)
+                extracted_data = _merge_items(extracted_data, thin_items)
+            except Exception as thin_err:
+                print(f"thin OCR pass failed: {thin_err}")
 
         return {"status": "success", "data": extracted_data}
 
@@ -200,10 +207,10 @@ async def perform_ocr(file: UploadFile = File(...)):
 @app.post("/ocr/digits")
 async def perform_ocr_digits(file: UploadFile = File(...), whitelist: str = Form("0123456789")):
     """
-    Digits-specialized endpoint: same preprocessing stack but the output is
-    post-filtered to the whitelist characters. Intended to be called with a
-    cropped image of the number column to recover from digit misreads (e.g.
-    'O' instead of '0', 'l' instead of '1').
+    Digits-specialized endpoint: uses the thin (no-dilation) preprocessing
+    so digit strokes remain separable, and post-filters the output to the
+    whitelist characters. Intended to be called with a cropped image of the
+    number column to recover from digit misreads (e.g. 2 read as 5).
     """
     try:
         contents = await file.read()
@@ -213,7 +220,9 @@ async def perform_ocr_digits(file: UploadFile = File(...), whitelist: str = Form
             return {"status": "error", "message": "Invalid image data"}
 
         gray = np.max(img, axis=2)
-        result = ocr.ocr(_preprocess(gray))
+        # Thin preprocessing (no dilation) keeps digit strokes separable so
+        # the rescore can actually disagree with the primary dilated read.
+        result = ocr.ocr(_preprocess_thin(gray))
 
         allowed = set(whitelist) if whitelist else set("0123456789")
         extracted_data = []
