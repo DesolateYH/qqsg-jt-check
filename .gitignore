@@ -11,6 +11,9 @@ qqsg-jt-check.exe
 *.so
 *.dylib
 
+# Python
+__pycache__/
+
 # Logs
 *.log
 
