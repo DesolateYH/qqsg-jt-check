@@ -8,6 +8,8 @@ require (
 	github.com/go-vgo/robotgo v1.0.0
 	github.com/golang/freetype v0.0.0-20170609003504-e2365dfdc4a0
 	github.com/robotn/gohook v0.42.3
+	github.com/tencentcloud/tencentcloud-sdk-go/tencentcloud/common v1.3.130
+	github.com/tencentcloud/tencentcloud-sdk-go/tencentcloud/ocr v1.3.130
 	github.com/vcaesar/screenshot v0.11.1
 	golang.org/x/image v0.33.0
 )
