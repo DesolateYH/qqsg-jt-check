@@ -22,10 +22,15 @@ go run .
 可选环境变量：
 - `PORT`：服务端口，默认 `8080`
 - `OCR_LANG`：OCR语言，默认 `chi_sim+eng`
+- `OCR_ENGINE`：初始识别引擎，`paddle`（默认，本地 PaddleOCR）或 `tencent`（腾讯云 OCR）
+- `TENCENT_SECRET_ID` / `TENCENT_SECRET_KEY`：腾讯云凭证，使用腾讯云引擎时必填
+- `TENCENT_OCR_REGION`：腾讯云地域，默认 `ap-guangzhou`
 
 ## 4. API 列表
 - `POST /api/screenshot`：执行截图，返回 `image/png` 二进制
 - `POST /api/ocr`：截图 + OCR + 落库
+- `GET /api/ocr/engine`：查询当前识别引擎与腾讯云可用性
+- `PUT /api/ocr/engine`：切换识别引擎，body `{"engine":"paddle"|"tencent"}`（运行时生效，不持久化）
 - `GET /api/records`：分页列表（默认每页20）
 - `GET /api/records/timeline?name=xxx&fuzzy=true|false`：按 name 返回时间序列与 count 变化
 - `PUT /api/records/:id`：行内编辑 name/count
