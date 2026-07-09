@@ -644,6 +644,67 @@ func (a *App) handleServeImage(c *gin.Context) {
 	c.File(absPath)
 }
 
+type deleteImagesReq struct {
+	Paths []string `json:"paths"`
+}
+
+// resolveGalleryImage maps a gallery-relative path (root/xxx.png,
+// screenshots/xxx.png, uploads/xxx.png) to an absolute file path.
+// Only image files that are direct children of the allowed directories
+// are accepted, so traversal like "screenshots/../records.json" is rejected.
+func (a *App) resolveGalleryImage(relPath string) (string, bool) {
+	baseDir := filepath.Dir(filepath.Dir(a.dataPath))
+	dataDir := filepath.Dir(a.dataPath)
+
+	var dir, name string
+	switch {
+	case strings.HasPrefix(relPath, "root/"):
+		dir, name = baseDir, strings.TrimPrefix(relPath, "root/")
+	case strings.HasPrefix(relPath, "screenshots/"):
+		dir, name = filepath.Join(dataDir, "screenshots"), strings.TrimPrefix(relPath, "screenshots/")
+	case strings.HasPrefix(relPath, "uploads/"):
+		dir, name = filepath.Join(dataDir, "uploads"), strings.TrimPrefix(relPath, "uploads/")
+	default:
+		return "", false
+	}
+	if name == "" || !isImageFile(name) {
+		return "", false
+	}
+	absPath := filepath.Clean(filepath.Join(dir, filepath.FromSlash(name)))
+	if filepath.Dir(absPath) != filepath.Clean(dir) {
+		return "", false
+	}
+	return absPath, true
+}
+
+func (a *App) handleDeleteImages(c *gin.Context) {
+	var req deleteImagesReq
+	if err := c.ShouldBindJSON(&req); err != nil || len(req.Paths) == 0 {
+		fail(c, http.StatusBadRequest, 4001, "paths不能为空")
+		return
+	}
+	deleted := 0
+	failed := make([]gin.H, 0)
+	for _, p := range req.Paths {
+		absPath, valid := a.resolveGalleryImage(p)
+		if !valid {
+			failed = append(failed, gin.H{"path": p, "reason": "非法路径"})
+			continue
+		}
+		if err := os.Remove(absPath); err != nil {
+			reason := "删除失败"
+			if os.IsNotExist(err) {
+				reason = "文件不存在"
+			}
+			failed = append(failed, gin.H{"path": p, "reason": reason})
+			continue
+		}
+		deleted++
+	}
+	AddUILog("删除截图：成功 %d 张，失败 %d 张", deleted, len(failed))
+	ok(c, gin.H{"deleted": deleted, "failed": failed})
+}
+
 func (a *App) handleOpenImageDir(c *gin.Context) {
 	baseDir := filepath.Dir(filepath.Dir(a.dataPath))
 	var cmd *exec.Cmd

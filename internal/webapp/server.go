@@ -131,6 +131,7 @@ func (a *App) mountAPI(r *gin.Engine) {
 		api.POST("/push", a.handleManualPush)
 		api.GET("/gallery", a.handleGallery)
 		api.GET("/image", a.handleServeImage)
+		api.POST("/image/delete", a.handleDeleteImages)
 		api.POST("/open-image-dir", a.handleOpenImageDir)
 	}
 }

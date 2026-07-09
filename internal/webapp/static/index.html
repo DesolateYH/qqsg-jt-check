@@ -159,6 +159,9 @@
     .gallery-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 16px; }
     .gallery-item { background: #fff; border: 1px solid #e8ecf1; border-radius: 10px; overflow: hidden; transition: box-shadow .2s; position: relative; }
     .gallery-item:hover { box-shadow: 0 4px 12px rgba(0,0,0,.08); }
+    .gallery-item.selected { border-color: #e74c3c; box-shadow: 0 0 0 2px rgba(231,76,60,.35); }
+    .gallery-item-check { position: absolute; top: 8px; left: 8px; width: 20px; height: 20px; cursor: pointer; z-index: 5; accent-color: #e74c3c; }
+    .btn:disabled { opacity: .5; cursor: not-allowed; }
     .gallery-item img { width: 100%; height: 180px; object-fit: cover; cursor: pointer; display: block; }
     .gallery-item-footer { padding: 8px 12px; display: flex; align-items: center; justify-content: space-between; }
     .gallery-item-name { font-size: 12px; color: #7b8a9a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 140px; }
@@ -283,6 +286,8 @@
           <div class="panel-header">
             <h3>截图浏览</h3>
             <div style="display:flex;gap:8px;">
+              <button id="btnGallerySelectAll" class="btn btn-ghost btn-sm">全选</button>
+              <button id="btnGalleryDeleteSelected" class="btn btn-danger btn-sm" disabled>删除选中(0)</button>
               <button id="btnOpenImageDir" class="btn btn-secondary btn-sm">打开目录</button>
               <button id="btnRefreshGallery" class="btn btn-ghost">刷新</button>
             </div>
@@ -1117,8 +1122,11 @@ async function loadGallery() {
     const dates = galleryData.dates || [];
     renderGalleryDates(dates);
     if (dates.length > 0) {
-      selectGalleryDate(dates[0]);
+      selectGalleryDate(dates.includes(gallerySelectedDate) ? gallerySelectedDate : dates[0]);
     } else {
+      gallerySelection.clear();
+      galleryCurrentImages = [];
+      updateGallerySelectionToolbar();
       galleryGridEl.innerHTML = '<div class="empty-state">暂无截图</div>';
     }
   } catch (_) {
@@ -1142,31 +1150,93 @@ function selectGalleryDate(date) {
   galleryDatesEl.querySelectorAll('.date-pill').forEach(el => {
     el.classList.toggle('active', el.textContent === date);
   });
+  gallerySelection.clear();
   renderGalleryImages(galleryData.images[date] || []);
 }
 
+let galleryCurrentImages = [];
+const gallerySelection = new Set();
+
 function renderGalleryImages(images) {
+  galleryCurrentImages = images;
   galleryGridEl.innerHTML = '';
+  updateGallerySelectionToolbar();
   if (!images.length) {
     galleryGridEl.innerHTML = '<div class="empty-state">该日期暂无截图</div>';
     return;
   }
-  images.forEach(img => {
+  images.forEach((img, idx) => {
     const src = '/api/image?path=' + encodeURIComponent(img.path);
     const div = document.createElement('div');
-    div.className = 'gallery-item';
+    div.className = 'gallery-item' + (gallerySelection.has(img.path) ? ' selected' : '');
     div.innerHTML = `
+      <input type="checkbox" class="gallery-item-check" ${gallerySelection.has(img.path) ? 'checked' : ''}
+        onchange="toggleGallerySelect(${idx}, this.checked)" title="选中" />
       <img src="${src}" alt="${img.name}" onclick="openGalleryModal('${src}')" loading="lazy" />
       <div class="gallery-item-footer">
         <span class="gallery-item-name" title="${img.name}">${img.name}</span>
         <div class="gallery-item-actions">
           <button class="btn btn-ghost btn-sm" onclick="copyGalleryImage('${src}')">复制</button>
+          <button class="btn btn-danger btn-sm" onclick="deleteGalleryImages([galleryCurrentImages[${idx}].path])">删除</button>
         </div>
       </div>
     `;
     galleryGridEl.appendChild(div);
   });
 }
+
+function toggleGallerySelect(idx, checked) {
+  const img = galleryCurrentImages[idx];
+  if (!img) return;
+  if (checked) { gallerySelection.add(img.path); } else { gallerySelection.delete(img.path); }
+  const item = galleryGridEl.children[idx];
+  if (item) item.classList.toggle('selected', checked);
+  updateGallerySelectionToolbar();
+}
+
+function updateGallerySelectionToolbar() {
+  const n = gallerySelection.size;
+  const btnDel = document.getElementById('btnGalleryDeleteSelected');
+  btnDel.textContent = `删除选中(${n})`;
+  btnDel.disabled = n === 0;
+  const btnAll = document.getElementById('btnGallerySelectAll');
+  const total = galleryCurrentImages.length;
+  btnAll.textContent = (total > 0 && n === total) ? '取消全选' : '全选';
+  btnAll.disabled = total === 0;
+}
+
+async function deleteGalleryImages(paths) {
+  if (!paths.length) return;
+  if (!confirm(`确认删除选中的 ${paths.length} 张截图吗？本地文件将被同步删除，此操作不可恢复。`)) return;
+  try {
+    const json = await apiJSON('/api/image/delete', {
+      method: 'POST',
+      body: JSON.stringify({ paths }),
+    });
+    if (json.code !== 0) { setStatus(json.msg, 'error'); return; }
+    const { deleted, failed } = json.data;
+    if (failed && failed.length) {
+      setStatus(`已删除 ${deleted} 张，${failed.length} 张失败：${failed.map(f => f.path).join('、')}`, 'error');
+    } else {
+      setStatus(`已删除 ${deleted} 张截图`, 'success');
+    }
+    paths.forEach(p => gallerySelection.delete(p));
+    await loadGallery();
+  } catch (_) {
+    setStatus('删除截图失败', 'error');
+  }
+}
+
+document.getElementById('btnGallerySelectAll').onclick = () => {
+  const allSelected = galleryCurrentImages.length > 0 && gallerySelection.size === galleryCurrentImages.length;
+  gallerySelection.clear();
+  if (!allSelected) galleryCurrentImages.forEach(img => gallerySelection.add(img.path));
+  renderGalleryImages(galleryCurrentImages);
+};
+
+document.getElementById('btnGalleryDeleteSelected').onclick = () => {
+  deleteGalleryImages([...gallerySelection]);
+};
 
 function openGalleryModal(src) {
   galleryModalImg.src = src;

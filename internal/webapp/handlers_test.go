@@ -194,6 +194,117 @@ func TestManualAddPeopleAndResetAll(t *testing.T) {
 	}
 }
 
+func TestDeleteImages(t *testing.T) {
+	a, r := newTestApp(t)
+	dataDir := filepath.Dir(a.dataPath)
+	baseDir := filepath.Dir(dataDir)
+
+	mkImage := func(dir, name string) string {
+		t.Helper()
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("mkdir failed: %v", err)
+		}
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte("png"), 0o644); err != nil {
+			t.Fatalf("write file failed: %v", err)
+		}
+		return p
+	}
+
+	shot := mkImage(filepath.Join(dataDir, "screenshots"), "20260710_abc.png")
+	upload := mkImage(filepath.Join(dataDir, "uploads"), "up.png")
+	rootImg := mkImage(baseDir, "20260710.png")
+	keep := mkImage(filepath.Join(dataDir, "screenshots"), "keep.png")
+
+	body, _ := json.Marshal(map[string][]string{"paths": {
+		"screenshots/20260710_abc.png",
+		"uploads/up.png",
+		"root/20260710.png",
+	}})
+	req := httptest.NewRequest(http.MethodPost, "/api/image/delete", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("delete status: %d, body: %s", w.Code, w.Body.String())
+	}
+	var resp APIResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response failed: %v", err)
+	}
+	data, ok := resp.Data.(map[string]interface{})
+	if !ok {
+		t.Fatalf("invalid data type")
+	}
+	if deleted, _ := data["deleted"].(float64); int(deleted) != 3 {
+		t.Fatalf("expect deleted=3, got %v", data["deleted"])
+	}
+	for _, p := range []string{shot, upload, rootImg} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("expect %s removed, stat err: %v", p, err)
+		}
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Fatalf("expect keep.png untouched: %v", err)
+	}
+}
+
+func TestDeleteImagesRejectsUnsafePaths(t *testing.T) {
+	a, r := newTestApp(t)
+	dataDir := filepath.Dir(a.dataPath)
+
+	// A sensitive non-image file that must survive traversal attempts.
+	if err := os.WriteFile(filepath.Join(dataDir, "secret.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatalf("write secret failed: %v", err)
+	}
+
+	for _, p := range []string{
+		"screenshots/../secret.json",
+		"../secret.json",
+		"secret.json",
+		"root/data/secret.json",
+		"screenshots/not-image.txt",
+	} {
+		body, _ := json.Marshal(map[string][]string{"paths": {p}})
+		req := httptest.NewRequest(http.MethodPost, "/api/image/delete", bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("path %q status: %d", p, w.Code)
+		}
+		var resp APIResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode response failed: %v", err)
+		}
+		data, ok := resp.Data.(map[string]interface{})
+		if !ok {
+			t.Fatalf("invalid data type")
+		}
+		if deleted, _ := data["deleted"].(float64); int(deleted) != 0 {
+			t.Fatalf("path %q: expect deleted=0, got %v", p, data["deleted"])
+		}
+		failed, ok := data["failed"].([]interface{})
+		if !ok || len(failed) != 1 {
+			t.Fatalf("path %q: expect 1 failed entry, got %v", p, data["failed"])
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "secret.json")); err != nil {
+		t.Fatalf("secret.json must not be deleted: %v", err)
+	}
+}
+
+func TestDeleteImagesEmptyPaths(t *testing.T) {
+	_, r := newTestApp(t)
+	req := httptest.NewRequest(http.MethodPost, "/api/image/delete", bytes.NewReader([]byte(`{"paths":[]}`)))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expect 400 for empty paths, got %d", w.Code)
+	}
+}
+
 func TestAliasesAndMergeAuditsHandlers(t *testing.T) {
 	a, r := newTestApp(t)
 	_, _ = a.store.Add("张三丰", "10", "1.png")
