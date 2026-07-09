@@ -13,6 +13,14 @@ import (
 	"qqsg-jt-check/internal/ocr"
 )
 
+// Engine identifiers recorded on OCRResult.Engine and used by the
+// /api/ocr/engine switch. Tesseract is label-only (not user-selectable).
+const (
+	enginePaddle    = "paddle"
+	engineTencent   = "tencent"
+	engineTesseract = "tesseract"
+)
+
 type OCRService struct {
 	lang   string
 	client *ocr.OCRClient
@@ -50,23 +58,7 @@ func (s *OCRService) Recognize(img image.Image) (OCRResult, error) {
 		}
 	}
 	if err == nil {
-		texts := make([]string, 0, len(resp.Data))
-		items := make([]OCRItem, 0, len(resp.Data))
-		for _, it := range resp.Data {
-			texts = append(texts, it.Text)
-			items = append(items, OCRItem{
-				Text:       it.Text,
-				Confidence: it.Confidence,
-				Box:        it.Box,
-			})
-		}
-		text := strings.Join(texts, "\n")
-		text = normalizeText(text)
-		return OCRResult{
-			Name:    extractName(text),
-			OCRText: text,
-			Items:   items,
-		}, nil
+		return resultFromResponse(resp, enginePaddle), nil
 	}
 
 	// Log the error to help debugging, but don't stop execution
@@ -101,7 +93,30 @@ func (s *OCRService) Recognize(img image.Image) (OCRResult, error) {
 	return OCRResult{
 		Name:    extractName(text),
 		OCRText: text,
+		Engine:  engineTesseract,
 	}, nil
+}
+
+// resultFromResponse converts a service response (Python or Tencent, same
+// shape) into an OCRResult labeled with the producing engine.
+func resultFromResponse(resp *ocr.OCRResponse, engine string) OCRResult {
+	texts := make([]string, 0, len(resp.Data))
+	items := make([]OCRItem, 0, len(resp.Data))
+	for _, it := range resp.Data {
+		texts = append(texts, it.Text)
+		items = append(items, OCRItem{
+			Text:       it.Text,
+			Confidence: it.Confidence,
+			Box:        it.Box,
+		})
+	}
+	text := normalizeText(strings.Join(texts, "\n"))
+	return OCRResult{
+		Name:    extractName(text),
+		OCRText: text,
+		Items:   items,
+		Engine:  engine,
+	}
 }
 
 // RecognizeDigitsCrop crops img to the axis-aligned bounding box of the given
