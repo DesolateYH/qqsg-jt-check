@@ -75,10 +75,30 @@ func NewOCRService(lang string) *OCRService {
 	if strings.TrimSpace(lang) == "" {
 		lang = "chi_sim+eng"
 	}
-	return &OCRService{
+	s := &OCRService{
 		lang:   lang,
 		client: ocr.NewOCRClient("http://127.0.0.1:8000/ocr"),
+		engine: enginePaddle,
 	}
+	secretID := strings.TrimSpace(os.Getenv("TENCENT_SECRET_ID"))
+	secretKey := strings.TrimSpace(os.Getenv("TENCENT_SECRET_KEY"))
+	if secretID != "" && secretKey != "" {
+		region := strings.TrimSpace(os.Getenv("TENCENT_OCR_REGION"))
+		tc, err := ocr.NewTencentClient(secretID, secretKey, region)
+		if err != nil {
+			AddUILog("腾讯云OCR客户端初始化失败：%v", err)
+		} else {
+			s.tencent = tc
+		}
+	}
+	if eng := strings.TrimSpace(os.Getenv("OCR_ENGINE")); eng == engineTencent {
+		if s.tencent != nil {
+			s.engine = engineTencent
+		} else {
+			AddUILog("OCR_ENGINE=tencent 但未配置腾讯云凭证，已降级为本地引擎")
+		}
+	}
+	return s
 }
 
 func (s *OCRService) Recognize(img image.Image) (OCRResult, error) {

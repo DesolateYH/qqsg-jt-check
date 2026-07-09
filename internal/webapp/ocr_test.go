@@ -149,3 +149,32 @@ func TestEngineAccessors(t *testing.T) {
 		t.Fatalf("engine after switch: %q", s.Engine())
 	}
 }
+
+func TestNewOCRServiceEngineFromEnv(t *testing.T) {
+	t.Setenv("TENCENT_SECRET_ID", "")
+	t.Setenv("TENCENT_SECRET_KEY", "")
+	t.Setenv("OCR_ENGINE", "tencent")
+	s := NewOCRService("")
+	if s.Engine() != enginePaddle {
+		t.Fatalf("missing creds must degrade to paddle, got %q", s.Engine())
+	}
+	if s.TencentAvailable() {
+		t.Fatal("tencent must be unavailable without creds")
+	}
+
+	t.Setenv("TENCENT_SECRET_ID", "test-id")
+	t.Setenv("TENCENT_SECRET_KEY", "test-key")
+	s = NewOCRService("")
+	if !s.TencentAvailable() {
+		t.Fatal("tencent should be available with creds")
+	}
+	if s.Engine() != engineTencent {
+		t.Fatalf("OCR_ENGINE=tencent with creds should start on tencent, got %q", s.Engine())
+	}
+
+	t.Setenv("OCR_ENGINE", "")
+	s = NewOCRService("")
+	if s.Engine() != enginePaddle {
+		t.Fatalf("default engine must be paddle, got %q", s.Engine())
+	}
+}
