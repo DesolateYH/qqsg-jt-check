@@ -269,14 +269,26 @@ func SortPeople(items []PersonSummary, sortBy, order string) {
 			rightRank := PersonStatusRank(items[j])
 
 			if order == "changed_first" {
-				if leftRank == 2 && rightRank != 2 { return true }
-				if rightRank == 2 && leftRank != 2 { return false }
+				if leftRank == 2 && rightRank != 2 {
+					return true
+				}
+				if rightRank == 2 && leftRank != 2 {
+					return false
+				}
 			} else if order == "unchanged_first" {
-				if leftRank == 1 && rightRank != 1 { return true }
-				if rightRank == 1 && leftRank != 1 { return false }
+				if leftRank == 1 && rightRank != 1 {
+					return true
+				}
+				if rightRank == 1 && leftRank != 1 {
+					return false
+				}
 			} else if order == "first_record_first" {
-				if leftRank == 0 && rightRank != 0 { return true }
-				if rightRank == 0 && leftRank != 0 { return false }
+				if leftRank == 0 && rightRank != 0 {
+					return true
+				}
+				if rightRank == 0 && leftRank != 0 {
+					return false
+				}
 			} else {
 				if leftRank != rightRank {
 					if asc {
