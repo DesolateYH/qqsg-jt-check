@@ -262,6 +262,14 @@
               <input type="file" id="uploadFile" accept="image/*" class="form-input form-input--file" />
               <button id="btnUpload" class="btn btn-secondary">上传并识别</button>
             </div>
+            <div class="action-row" style="margin-top:8px">
+              <label for="ocrEngine" style="font-size:13px;color:#4a5568">识别引擎</label>
+              <select id="ocrEngine" class="form-input form-input--sm">
+                <option value="paddle">本地 Paddle</option>
+                <option value="tencent">腾讯云 OCR</option>
+              </select>
+              <span id="ocrEngineHint" style="font-size:12px;color:#94a3b8"></span>
+            </div>
             <div class="preview-area">
               <img id="preview" class="preview-img" alt="截图预览" />
             </div>
@@ -1266,12 +1274,47 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && galleryModalEl.classList.contains('open')) closeGalleryModal();
 });
 
+/* === OCR Engine Switch === */
+async function initOcrEngine() {
+  const sel = document.getElementById('ocrEngine');
+  const hint = document.getElementById('ocrEngineHint');
+  let current = 'paddle';
+  try {
+    const json = await apiJSON('/api/ocr/engine');
+    if (json.code !== 0) return;
+    current = json.data.engine;
+    sel.value = current;
+    if (!json.data.tencentAvailable) {
+      sel.querySelector('option[value="tencent"]').disabled = true;
+      hint.textContent = '未配置腾讯云凭证';
+    }
+  } catch (e) {
+    return;
+  }
+  sel.onchange = async () => {
+    try {
+      const json = await apiJSON('/api/ocr/engine', { method: 'PUT', body: JSON.stringify({ engine: sel.value }) });
+      if (json.code !== 0) {
+        setStatus(json.msg, 'error');
+        sel.value = current;
+        return;
+      }
+      current = json.data.engine;
+      setStatus('识别引擎已切换：' + (current === 'tencent' ? '腾讯云 OCR' : '本地 Paddle'));
+    } catch (e) {
+      setStatus('切换引擎失败：' + e.message, 'error');
+      sel.value = current;
+    }
+  };
+}
+
 /* === Init === */
 startLogPolling();
 loadLogs();
 loadPeople();
 loadBatchCounts();
 loadGallery();
+initOcrEngine();
 </script>
 </body>
 </html>
