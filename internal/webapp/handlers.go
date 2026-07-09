@@ -140,7 +140,7 @@ func (a *App) handleUploadOCR(c *gin.Context) {
 	var records []ParsedRecord
 	if len(ocrResult.Items) > 0 {
 		records = ParseOCRRecordsWithBoxes(ocrResult.Items)
-		records = rescoreDigits(a.ocr, img, records)
+		records = rescoreDigitsForResult(a.ocr, img, ocrResult, records)
 	}
 	if len(records) == 0 {
 		records = ParseOCRRecords(ocrResult.OCRText)
@@ -275,7 +275,7 @@ func (a *App) handleOCR(c *gin.Context) {
 	var records []ParsedRecord
 	if len(ocrResult.Items) > 0 {
 		records = ParseOCRRecordsWithBoxes(ocrResult.Items)
-		records = rescoreDigits(a.ocr, img, records)
+		records = rescoreDigitsForResult(a.ocr, img, ocrResult, records)
 	}
 	if len(records) == 0 {
 		records = ParseOCRRecords(ocrResult.OCRText)

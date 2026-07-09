@@ -48,6 +48,16 @@ func rescoreDigits(recognizer any, img image.Image, records []ParsedRecord) []Pa
 	return records
 }
 
+// rescoreDigitsForResult gates the digit rescore on the producing engine:
+// Tencent reads are trusted as-is (per spec), only local Paddle results go
+// through the crop-and-reread pass.
+func rescoreDigitsForResult(recognizer any, img image.Image, res OCRResult, records []ParsedRecord) []ParsedRecord {
+	if res.Engine == engineTencent {
+		return records
+	}
+	return rescoreDigits(recognizer, img, records)
+}
+
 // rosterMatchThreshold controls the minimum ScoreName value at which an OCR'd
 // name is snapped to an existing roster entry. Matches the store's auto_merge
 // threshold (0.96) so that pairs which differ by one middle character (e.g.
