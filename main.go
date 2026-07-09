@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"qqsg-jt-check/internal/ocr"
 	"qqsg-jt-check/internal/webapp"
@@ -20,6 +21,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -35,8 +37,12 @@ import (
 )
 
 var (
-	ocrMu      sync.Mutex
+	ocrMu sync.Mutex
+	// ocrStarted caches "the service was reachable last time we checked".
 	ocrStarted bool
+	// ocrLaunchedByUs is true only when THIS process spawned start_ocr.bat.
+	// Exit cleanup must not kill a service some other instance is using.
+	ocrLaunchedByUs bool
 )
 
 func ensureOCRServer() error {
@@ -147,18 +153,33 @@ var (
 const (
 	scrollStep         = -3
 	scrollDelayMs      = 300
-	scrollTimesPerPage = 9
+	scrollTimesPerPage = 7
 	captureDelayMs     = 800
 
 	// Stitching config
-	MinOverlap = 20   // Minimum overlap in pixels
-	MaxOverlap = 800  // Maximum overlap to search for
-	Threshold  = 5000 // Difference threshold to consider a match
+	MinOverlap = 20 // Minimum overlap in pixels
+	// 16-bit r+g+b channel-sum difference above which a pixel counts as changed
+	pixelDiffTol = 12000
+	// Trimmed mismatch ratio above which no overlap offset is trusted and the
+	// page is appended uncut instead
+	maxStitchMismatch = 0.015
 )
 
 func main() {
+	defer stopOCRServer()
 	webapp.HookStdLogger()
 	webapp.SetLegacyCaptureFunc(captureLegacyForWeb)
+	webapp.SetEnsureOCRFunc(ensureOCRServer)
+
+	// Catch termination signals to stop OCR server
+	c := make(chan os.Signal, 1)
+	signal.Notify(c, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		<-c
+		fmt.Println("\nShutting down... Stopping OCR server.")
+		stopOCRServer()
+		os.Exit(0)
+	}()
 
 	// Asynchronously check and start OCR server - don't block web server startup
 	go func() {
@@ -170,6 +191,7 @@ func main() {
 	}()
 
 	if err := webapp.Run(); err != nil {
+		stopOCRServer()
 		log.Fatalf("启动失败: %v", err)
 	}
 }
@@ -233,13 +255,7 @@ func readLegacyOCRRows(csvPath string) ([]webapp.LegacyRow, error) {
 		}
 
 		// Apply the same noise filters as performOCR
-		if regexp.MustCompile(`^\d+$`).MatchString(name) {
-			continue
-		}
-		if utf8.RuneCountInString(name) <= 1 {
-			continue
-		}
-		if regexp.MustCompile(`^[_\-\.、，。；！？\s®]+$`).MatchString(name) {
+		if isNoiseRow(name, number) {
 			continue
 		}
 
@@ -252,6 +268,15 @@ func readLegacyOCRRows(csvPath string) ([]webapp.LegacyRow, error) {
 }
 
 func stopOCRServer() {
+	ocrMu.Lock()
+	launched := ocrLaunchedByUs
+	ocrMu.Unlock()
+	if !launched {
+		// We only found an already-running service; another instance may
+		// still be using it, so leave it alone.
+		return
+	}
+
 	// Find PID listening on port 8000
 	// netstat -ano | findstr :8000
 	cmd := exec.Command("netstat", "-ano")
@@ -445,7 +470,7 @@ func runAutomation() {
 	for i := 0; i < maxPages; i++ {
 		fmt.Printf("Capturing page %d\n", i+1)
 		webapp.AddUILog("正在截图第 %d 页", i+1)
-		img, err := robotgo.CaptureImg(tableRect.X, tableRect.Y, tableRect.W, tableRect.H)
+		img, err := captureStablePage()
 		if err != nil {
 			log.Printf("CaptureImg error: %v", err)
 			webapp.AddUILog("截图失败：%v", err)
@@ -522,6 +547,36 @@ func runAutomation() {
 	performOCR(longImg, col1Width)
 }
 
+// captureStablePage captures the table area, re-capturing until two
+// consecutive frames match, so a frame caught mid scroll-animation is never
+// handed to the stitcher. The cursor is parked on the header row during the
+// grab: a hover-highlighted row sits at a fixed screen position instead of
+// moving with the content, which poisons overlap matching between pages.
+func captureStablePage() (image.Image, error) {
+	mouseX, mouseY := robotgo.Location()
+	robotgo.Move(tableRect.X+tableRect.W/2, tableRect.Y-15)
+	defer robotgo.Move(mouseX, mouseY)
+	time.Sleep(150 * time.Millisecond)
+
+	img, err := robotgo.CaptureImg(tableRect.X, tableRect.Y, tableRect.W, tableRect.H)
+	if err != nil {
+		return nil, err
+	}
+	for try := 0; try < 5; try++ {
+		time.Sleep(200 * time.Millisecond)
+		next, err := robotgo.CaptureImg(tableRect.X, tableRect.Y, tableRect.W, tableRect.H)
+		if err != nil || next == nil {
+			return img, nil
+		}
+		if sameImage(img, next) {
+			return next, nil
+		}
+		img = next
+	}
+	log.Printf("captureStablePage: frame did not settle after retries, using last capture")
+	return img, nil
+}
+
 func stitchSmart(imagesList []image.Image) image.Image {
 	if len(imagesList) == 0 {
 		return nil
@@ -547,9 +602,12 @@ func stitchImages(img1, img2 image.Image) image.Image {
 	bestOffset := 0
 	minAvgDiff := float64(1e9) // Large number
 
-	// Optimization: Only check a strip in the center to speed up
-	checkXStart := w / 4
-	checkXEnd := w * 3 / 4
+	// Compare across the full width: the row backgrounds are periodic stripes,
+	// so the name text on the left is the only content that uniquely identifies
+	// a row. A center-only strip mostly sees blank background and lets a
+	// stripe-aligned wrong offset outscore the real overlap.
+	checkXStart := 0
+	checkXEnd := w
 
 	// We assume img2's TOP overlaps with img1's BOTTOM.
 	// Allow overlap up to almost the full height of the smaller image
@@ -559,24 +617,24 @@ func stitchImages(img1, img2 image.Image) image.Image {
 	}
 
 	for h := MinOverlap; h < maxH; h++ {
-		// Calculate total difference
-		diff, pixelCount := calculateDifference(img1, img2, h, checkXStart, checkXEnd)
-
-		if pixelCount == 0 {
-			continue
-		}
-
-		avgDiff := float64(diff) / float64(pixelCount)
-
-		// Prefer larger overlaps if average difference is very close (within 1%)
-		// This helps avoid false positives with small overlaps in repetitive backgrounds
-		if avgDiff < minAvgDiff {
-			minAvgDiff = avgDiff
+		score := overlapMismatch(img1, img2, h, checkXStart, checkXEnd)
+		if score < minAvgDiff {
+			minAvgDiff = score
 			bestOffset = h
 		}
 	}
 
-	fmt.Printf("Detected overlap: %d pixels (Avg Diff score: %.2f)\n", bestOffset, minAvgDiff)
+	// If no offset matches convincingly (scrolled past a full page, or a frame
+	// was captured mid-animation), cutting on the least-bad offset silently
+	// drops rows. Append the full page instead: duplicated rows stay visible
+	// and recoverable, dropped rows are not.
+	if minAvgDiff > maxStitchMismatch {
+		log.Printf("Stitch: no confident overlap (best %d px, mismatch %.4f > %.4f), appending full page", bestOffset, minAvgDiff, maxStitchMismatch)
+		webapp.AddUILog("拼接告警：未找到可信重叠区（最佳 %dpx，失配率 %.1f%%），本页整页拼接以避免丢行", bestOffset, minAvgDiff*100)
+		bestOffset = 0
+	}
+
+	fmt.Printf("Detected overlap: %d pixels (mismatch ratio: %.4f)\n", bestOffset, minAvgDiff)
 
 	// Create new image
 	newH := bounds1.Dy() + bounds2.Dy() - bestOffset
@@ -595,12 +653,15 @@ func stitchImages(img1, img2 image.Image) image.Image {
 	return dst
 }
 
-// calculateDifference compares img1's bottom 'h' rows with img2's top 'h' rows
-func calculateDifference(img1, img2 image.Image, h, xStart, xEnd int) (uint64, int) {
-	var diff uint64
-	pixelCount := 0
+// overlapMismatch compares img1's bottom 'h' rows with img2's top 'h' rows and
+// returns the fraction of sampled pixels that differ noticeably. Counting
+// changed pixels instead of averaging raw color deltas keeps sparse text
+// differences from being diluted by large areas of matching background. The
+// ratio is computed per row and the worst 20% of rows are trimmed away, so a
+// localized artifact (a highlighted row, an animated icon) cannot outweigh a
+// genuine full-height match.
+func overlapMismatch(img1, img2 image.Image, h, xStart, xEnd int) float64 {
 	y1Start := img1.Bounds().Dy() - h
-	y2Start := 0
 
 	// Step optimization
 	step := 1
@@ -608,19 +669,37 @@ func calculateDifference(img1, img2 image.Image, h, xStart, xEnd int) (uint64, i
 		step = 2
 	}
 
+	rowRatios := make([]float64, 0, h/step+1)
 	for y := 0; y < h; y += step {
-		// Use denser sampling for better accuracy (every 2 pixels instead of 5)
+		bad, n := 0, 0
 		for x := xStart; x < xEnd; x += 2 {
 			r1, g1, b1, _ := img1.At(x, y1Start+y).RGBA()
-			r2, g2, b2, _ := img2.At(x, y2Start+y).RGBA()
+			r2, g2, b2, _ := img2.At(x, y).RGBA()
 
 			// RGBA returns 0-0xffff
-			d := abs(int(r1)-int(r2)) + abs(int(g1)-int(g2)) + abs(int(b1)-int(b2))
-			diff += uint64(d)
-			pixelCount++
+			if abs(int(r1)-int(r2))+abs(int(g1)-int(g2))+abs(int(b1)-int(b2)) > pixelDiffTol {
+				bad++
+			}
+			n++
+		}
+		if n > 0 {
+			rowRatios = append(rowRatios, float64(bad)/float64(n))
 		}
 	}
-	return diff, pixelCount
+	if len(rowRatios) == 0 {
+		return 1e18
+	}
+
+	sort.Float64s(rowRatios)
+	keep := len(rowRatios) * 8 / 10
+	if keep < 1 {
+		keep = 1
+	}
+	sum := 0.0
+	for _, v := range rowRatios[:keep] {
+		sum += v
+	}
+	return sum / float64(keep)
 }
 
 func abs(x int) int {
@@ -952,6 +1031,13 @@ func performOCR(img image.Image, width int) {
 
 	response, err := client.Recognize(imgBuf.Bytes())
 	if err != nil {
+		// The service may have died mid-request; restart and retry once.
+		webapp.AddUILog("调用OCR服务失败：%v，正在重启OCR服务后重试...", err)
+		if ensureErr := ensureOCRServer(); ensureErr == nil {
+			response, err = client.Recognize(imgBuf.Bytes())
+		}
+	}
+	if err != nil {
 		log.Printf("OCR: Error calling OCR server: %v", err)
 		log.Println("Make sure the python ocr_server.py is running (use start_ocr.bat).")
 		webapp.AddUILog("调用OCR服务失败：%v", err)
@@ -1098,36 +1184,30 @@ func performOCR(img image.Image, width int) {
 	writer.Write([]string{"Name", "Number"})
 
 	count := 0
+	unnamed := 0
 	for _, r := range rows {
 		name := strings.TrimSpace(r.Name)
-		// Filter empty rows if any
-		if name == "" && r.Number == "" {
+		number := strings.TrimSpace(r.Number)
+
+		if isNoiseRow(name, number) {
+			if name != "" || number != "" {
+				log.Printf("OCR: dropping noise row: name=%q number=%q", name, number)
+			}
 			continue
 		}
 
-		// Filter out common noise
-		// 1. If name is purely digits, it's noise
-		if regexp.MustCompile(`^\d+$`).MatchString(name) {
-			continue
+		// A row whose number was read but whose name was not is still a real
+		// player (e.g. a symbol-only name OCR cannot decode). Keep it visible
+		// under a placeholder instead of silently undercounting.
+		// The "(N)" form survives model.CleanName, which strips a bare
+		// trailing digit after Han characters as OCR tail noise.
+		if name == "" {
+			unnamed++
+			name = fmt.Sprintf("未识别(%d)", unnamed)
+			webapp.AddUILog("OCR：有一行名字未识别，记为 %s（数值 %s），请对照截图核对", name, number)
 		}
 
-		// 2. If name is a single character (letter, digit, punctuation, or common OCR noise like '电', '点', '、')
-		if utf8.RuneCountInString(name) <= 1 {
-			continue
-		}
-
-		// 3. If name is purely non-alphanumeric/non-Chinese characters (e.g. "--", "- -", "._", "®")
-		if regexp.MustCompile(`^[_\-\.、，。；！？\s®]+$`).MatchString(name) {
-			continue
-		}
-
-		// Filter out timestamp lines (e.g. "2026-02-11")
-		if (strings.Contains(name, "202") && strings.Count(name, "-") >= 2) ||
-			(strings.Contains(r.Number, "202") && strings.Count(r.Number, "-") >= 2) {
-			continue
-		}
-
-		writer.Write([]string{name, strings.TrimSpace(r.Number)})
+		writer.Write([]string{name, number})
 		count++
 	}
 
@@ -1151,6 +1231,8 @@ func startOCRServer() error {
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("failed to start OCR server: %v", err)
 	}
+	// Caller (ensureOCRServer) holds ocrMu.
+	ocrLaunchedByUs = true
 
 	// Wait for it to be ready
 	fmt.Print("Waiting for OCR server to start...")
@@ -1351,6 +1433,51 @@ func processLine(blocks []TextBlock, splitX float64) struct {
 		Number: strings.Join(numberParts, ""),
 		Y:      blocks[0].CenterY,
 	}
+}
+
+var (
+	pureDigitsRe = regexp.MustCompile(`^\d+$`)
+	purePunctRe  = regexp.MustCompile(`^[_\-\.、，。；！？\s®]+$`)
+)
+
+// isNoiseRow reports whether an OCR row should be discarded as noise.
+//
+// A row that has a recognized number is always kept (except timestamp lines):
+// the number column only exists on real table rows, and players named with
+// pure digits ("198888802"), a leading year ("1992ヽヽ" read as "1992") or
+// symbols only ("___彡、〇百" read as underscores) are real people — dropping
+// them silently undercounts. The name-shape noise filters only apply to rows
+// that have no number, which is where watermark fragments and stray marks
+// show up.
+func isNoiseRow(name, number string) bool {
+	if name == "" && number == "" {
+		return true
+	}
+
+	// Timestamp header line (e.g. "2026-02-11" / "2026-07-09 22:56:22")
+	if (strings.Contains(name, "202") && strings.Count(name, "-") >= 2) ||
+		(strings.Contains(number, "202") && strings.Count(number, "-") >= 2) {
+		return true
+	}
+
+	if number != "" {
+		return false
+	}
+
+	// If name is purely digits, it's noise
+	if pureDigitsRe.MatchString(name) {
+		return true
+	}
+	// Single character (letter, digit, punctuation, or common OCR noise like '电', '点', '、')
+	if utf8.RuneCountInString(name) <= 1 {
+		return true
+	}
+	// Purely non-alphanumeric/non-Chinese characters (e.g. "--", "- -", "._", "®")
+	if purePunctRe.MatchString(name) {
+		return true
+	}
+
+	return false
 }
 
 func absFloat(x float64) float64 {

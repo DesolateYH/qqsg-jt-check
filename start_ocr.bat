@@ -11,5 +11,5 @@ cd /d "%~dp0python_service"
 
 if %ERRORLEVEL% NEQ 0 (
     echo [ERROR] OCR Server crashed or failed to start.
-    pause
+    timeout /t 3
 )

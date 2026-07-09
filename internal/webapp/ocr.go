@@ -31,40 +31,47 @@ func NewOCRService(lang string) *OCRService {
 func (s *OCRService) Recognize(img image.Image) (OCRResult, error) {
 	// Try Python OCR service first
 	var b bytes.Buffer
-	if err := png.Encode(&b, img); err == nil {
-		if resp, err := s.client.Recognize(b.Bytes()); err == nil {
-			texts := make([]string, 0, len(resp.Data))
-			items := make([]OCRItem, 0, len(resp.Data))
-			for _, it := range resp.Data {
-				texts = append(texts, it.Text)
-				items = append(items, OCRItem{
-					Text:       it.Text,
-					Confidence: it.Confidence,
-					Box:        it.Box,
-				})
-			}
-			text := strings.Join(texts, "\n")
-			text = normalizeText(text)
-			return OCRResult{
-				Name:    extractName(text),
-				OCRText: text,
-				Items:   items,
-			}, nil
-		} else {
-			// Log the error to help debugging, but don't stop execution
-			fmt.Printf("Python OCR service failed: %v\n", err)
-			AddUILog("Python OCR 服务连接失败: %v，尝试使用本地 Tesseract...", err)
-		}
-	} else {
+	if err := png.Encode(&b, img); err != nil {
 		return OCRResult{}, fmt.Errorf("failed to encode image: %w", err)
 	}
 
-	// Fallback to Tesseract
-	if b.Len() == 0 {
-		if err := png.Encode(&b, img); err != nil {
-			return OCRResult{}, err
+	resp, err := s.client.Recognize(b.Bytes())
+	if err != nil {
+		// The service may have died mid-request (e.g. another exiting app
+		// instance cleaned up port 8000). Restart it and retry once before
+		// abandoning the far more accurate Python path.
+		if ensure := getEnsureOCRFunc(); ensure != nil {
+			AddUILog("Python OCR 请求失败：%v，正在重启OCR服务后重试...", err)
+			if ensureErr := ensure(); ensureErr == nil {
+				resp, err = s.client.Recognize(b.Bytes())
+			} else {
+				AddUILog("OCR服务重启失败：%v", ensureErr)
+			}
 		}
 	}
+	if err == nil {
+		texts := make([]string, 0, len(resp.Data))
+		items := make([]OCRItem, 0, len(resp.Data))
+		for _, it := range resp.Data {
+			texts = append(texts, it.Text)
+			items = append(items, OCRItem{
+				Text:       it.Text,
+				Confidence: it.Confidence,
+				Box:        it.Box,
+			})
+		}
+		text := strings.Join(texts, "\n")
+		text = normalizeText(text)
+		return OCRResult{
+			Name:    extractName(text),
+			OCRText: text,
+			Items:   items,
+		}, nil
+	}
+
+	// Log the error to help debugging, but don't stop execution
+	fmt.Printf("Python OCR service failed: %v\n", err)
+	AddUILog("Python OCR 服务连接失败: %v，尝试使用本地 Tesseract...", err)
 
 	tempFile, err := os.CreateTemp("", "ocr-*.png")
 	if err != nil {

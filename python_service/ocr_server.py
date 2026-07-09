@@ -1,10 +1,15 @@
+import os
+
+# Cap math-library threads BEFORE paddle loads: full-core inference maxes the
+# fans for little speed gain on this workload.
+os.environ.setdefault("OMP_NUM_THREADS", "4")
+
 import uvicorn
 from fastapi import FastAPI, UploadFile, File, Form
 from paddleocr import PaddleOCR
 import numpy as np
 import cv2
 import io
-import os
 
 app = FastAPI()
 
@@ -18,9 +23,17 @@ print("Initializing PaddleOCR...")
 # rec_model_dir='./inference/rec_finetune/'
 # Disable doc unwarping and orientation to avoid file locks and speed up
 ocr = PaddleOCR(
-    use_textline_orientation=False, 
-    lang="ch", 
+    # Mobile models: 5-10x faster than the default server models on CPU with
+    # negligible accuracy loss on crisp UI text (digit rescore + fuzzy name
+    # matching downstream cover the rest).
+    text_detection_model_name="PP-OCRv5_mobile_det",
+    text_recognition_model_name="PP-OCRv5_mobile_rec",
+    use_textline_orientation=False,
+    lang="ch",
+    # oneDNN must stay OFF: this paddle build fails requests with
+    # "(Unimplemented) ConvertPirAttribute2RuntimeAttribute" when enabled.
     enable_mkldnn=False,
+    cpu_threads=4,
     use_doc_orientation_classify=False,
     use_doc_unwarping=False,
     ocr_version='PP-OCRv5',
@@ -29,7 +42,7 @@ ocr = PaddleOCR(
         text_det_box_thresh=0.2,    # Low box threshold
         text_det_unclip_ratio=2.0,  # Expand boxes more
         # drop_score=0.01,            # Remove invalid argument
-    )  
+    )
 
 print("PaddleOCR Initialized.")
 
@@ -100,7 +113,7 @@ def _preprocess(gray, scale_factor=SCALE_FACTOR):
 
 def _preprocess_thin(gray, scale_factor=SCALE_FACTOR):
     h, w = gray.shape
-    resized = cv2.resize(gray, (int(w * scale_factor), int(h * scale_factor)), interpolation=cv2.INTER_LINEAR)
+    resized = cv2.resize(gray, (int(w * scale_factor), int(h * scale_factor)), interpolation=cv2.INTER_CUBIC)
     return cv2.cvtColor(resized, cv2.COLOR_GRAY2BGR)
 
 
@@ -156,7 +169,17 @@ def _merge_items(primary, secondary, iou_thresh=0.5):
                 matched_idx = idx
         if best_iou >= iou_thresh and matched_idx >= 0:
             pitem = primary_rects[matched_idx][1]
-            if sec["confidence"] > pitem["confidence"]:
+            
+            sec_conf = sec["confidence"]
+            pitem_conf = pitem["confidence"]
+            
+            # Prefer thin pass (secondary) for digits, because primary (dilated) often fuses 3/6 into 8/9.
+            # If the secondary pass recognizes pure digits, give it a significant confidence boost during comparison.
+            import re
+            if re.match(r'^[\d]+$', sec["text"]):
+                sec_conf += 0.2
+                
+            if sec_conf > pitem_conf:
                 merged[matched_idx] = sec
                 primary_rects[matched_idx] = (sec_rect, sec)
         else:

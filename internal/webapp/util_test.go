@@ -140,3 +140,36 @@ func TestParseOCRRecords(t *testing.T) {
 		})
 	}
 }
+
+// Regression: rows with a plausible count are real players — digit-only,
+// symbol-only, and OCR-unreadable names must not be dropped (a 75-person
+// screenshot once produced only 72 records because of name-shape filters).
+func TestParseOCRRecordsWithBoxesKeepsWeirdNamesWithCount(t *testing.T) {
+	items := []OCRItem{
+		{Text: "198888802", Confidence: 0.95, Box: mkRect(50, 40, 180, 60)},
+		{Text: "17", Confidence: 0.96, Box: mkRect(400, 40, 450, 60)},
+		{Text: "1992", Confidence: 0.93, Box: mkRect(50, 100, 120, 120)},
+		{Text: "18", Confidence: 0.95, Box: mkRect(400, 100, 450, 120)},
+		{Text: "___", Confidence: 0.60, Box: mkRect(50, 160, 120, 180)},
+		{Text: "17", Confidence: 0.94, Box: mkRect(400, 160, 450, 180)},
+		// Name failed OCR entirely: count-only row -> placeholder.
+		{Text: "17", Confidence: 0.94, Box: mkRect(400, 220, 450, 240)},
+		// Watermark digit run must still be rejected (count too long).
+		{Text: "1111111", Confidence: 0.40, Box: mkRect(200, 280, 350, 300)},
+	}
+	got := ParseOCRRecordsWithBoxes(items)
+	want := []struct{ Name, Count string }{
+		{"198888802", "17"},
+		{"1992", "18"},
+		{"___", "17"},
+		{"未识别(1)", "17"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %d records %+v, want %d", len(got), got, len(want))
+	}
+	for i, w := range want {
+		if got[i].Name != w.Name || got[i].Count != w.Count {
+			t.Fatalf("record %d = %q/%q, want %q/%q", i, got[i].Name, got[i].Count, w.Name, w.Count)
+		}
+	}
+}

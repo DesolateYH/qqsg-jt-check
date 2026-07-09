@@ -1,6 +1,7 @@
 package webapp
 
 import (
+	"fmt"
 	"regexp"
 	"sort"
 	"strconv"
@@ -77,6 +78,7 @@ func ParseOCRRecordsWithBoxes(items []OCRItem) []ParsedRecord {
 	rows = append(rows, current)
 
 	results := make([]ParsedRecord, 0, len(rows))
+	unnamed := 0
 	for _, row := range rows {
 		sort.Slice(row, func(i, j int) bool { return row[i].cx < row[j].cx })
 		// Right-most purely numeric entry is the count; everything left of it is the name.
@@ -88,6 +90,11 @@ func ParseOCRRecordsWithBoxes(items []OCRItem) []ParsedRecord {
 			}
 		}
 		if countIdx < 0 {
+			continue
+		}
+		// Welfare counts are small numbers; a long digit run at the row's
+		// right edge is watermark noise, not a count.
+		if len(row[countIdx].text) > 3 {
 			continue
 		}
 		nameParts := make([]string, 0, countIdx)
@@ -103,14 +110,27 @@ func ParseOCRRecordsWithBoxes(items []OCRItem) []ParsedRecord {
 			nameConfN++
 		}
 		name := strings.TrimSpace(strings.Join(nameParts, ""))
-		if !isValidParsedName(name) {
+		// A row with a plausible count is a real player even when the name is
+		// pure digits or symbols ("198888802", "1992ヽヽ", "___彡、〇百"), so
+		// no name-shape filtering here — only timestamp lines are excluded.
+		if isTimestampLikeName(name) {
 			continue
+		}
+		if name == "" {
+			// Name failed OCR entirely; keep the person visible under a
+			// placeholder instead of silently undercounting.
+			unnamed++
+			name = fmt.Sprintf("未识别(%d)", unnamed)
 		}
 		confAvg := 0.0
 		if nameConfN > 0 {
 			confAvg = nameConf / float64(nameConfN)
 		}
 		cleanedName := model.CleanName(name)
+		if cleanedName == "" {
+			// Symbol-only names get emptied by CleanName; keep the raw text.
+			cleanedName = name
+		}
 		results = append(results, ParsedRecord{
 			Name:            cleanedName,
 			Count:           row[countIdx].text,
@@ -166,16 +186,25 @@ func medianFloat(xs []float64) float64 {
 	return sorted[len(sorted)/2]
 }
 
-var punctNameRe = regexp.MustCompile(`^[_\-\.、，。；！？\s®]+$`)
+var (
+	punctNameRe = regexp.MustCompile(`^[_\-\.、，。；！？\s®]+$`)
+	dateNameRe  = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
+)
 
+// isTimestampLikeName reports whether the text is a leftover of the screenshot
+// timestamp header rather than a player name.
+func isTimestampLikeName(name string) bool {
+	return strings.Contains(name, ":") || dateNameRe.MatchString(name)
+}
+
+// isValidParsedName applies name-shape noise filters. Only use it where there
+// is no accompanying count to vouch for the row (e.g. the flat-text fallback
+// parser); players named with pure digits or symbols do exist.
 func isValidParsedName(name string) bool {
 	if name == "" {
 		return false
 	}
-	if strings.Contains(name, ":") {
-		return false
-	}
-	if regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`).MatchString(name) {
+	if isTimestampLikeName(name) {
 		return false
 	}
 	if digitOnlyRe.MatchString(name) {
