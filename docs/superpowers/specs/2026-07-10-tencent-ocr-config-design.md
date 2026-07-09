@@ -49,7 +49,7 @@ func (s *SettingsStore) Save(Settings) error        // 临时文件 + 原子重�
 func (s *OCRService) ConfigureTencent(secretID, secretKey, region string) (engineReset bool, err error)
 ```
 
-- `TencentCredentials() (secretID, region string)`：供 GET 接口生成掩码展示（不暴露 key）
+- 凭证展示数据（掩码 id、region）由 GET 接口直接从 `SettingsStore` 读取，`OCRService` 不冗余保存凭证值（单一事实来源）
 
 **启动流程**（`server.go` 的 `Run`）：`NewSettingsStore` → `Load` → 有凭证则 `ConfigureTencent` → `settings.Engine` 合法则 `SetEngine`（失败仅 `AddUILog`，回落 paddle）。`App` 持有 `settings *SettingsStore`。
 

@@ -31,17 +31,19 @@ type OCRService struct {
 	lang   string
 	client *ocr.OCRClient
 
-	engineMu sync.RWMutex
-	engine   string // enginePaddle (default) or engineTencent
+	// mu protects engine and tencent: both are hot-swapped at runtime via
+	// SetEngine / ConfigureTencent while Recognize reads them.
+	mu     sync.RWMutex
+	engine string // enginePaddle (default) or engineTencent
 
-	// tencent is nil when TENCENT_SECRET_ID/KEY are not configured.
+	// tencent is nil until credentials are configured from the settings page.
 	tencent tencentRecognizer
 }
 
 // Engine returns the currently selected engine, defaulting to paddle.
 func (s *OCRService) Engine() string {
-	s.engineMu.RLock()
-	defer s.engineMu.RUnlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	if s.engine == "" {
 		return enginePaddle
 	}
@@ -50,55 +52,72 @@ func (s *OCRService) Engine() string {
 
 // TencentAvailable reports whether Tencent credentials were configured.
 func (s *OCRService) TencentAvailable() bool {
-	return s.tencent != nil
+	return s.tencentClient() != nil
+}
+
+func (s *OCRService) tencentClient() tencentRecognizer {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.tencent
 }
 
 // SetEngine switches the active engine. Selecting tencent without
 // credentials is rejected so the UI can surface the reason.
 func (s *OCRService) SetEngine(engine string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	switch engine {
 	case enginePaddle:
 	case engineTencent:
 		if s.tencent == nil {
-			return fmt.Errorf("未配置腾讯云凭证（需设置 TENCENT_SECRET_ID / TENCENT_SECRET_KEY）")
+			return fmt.Errorf("未配置腾讯云凭证，请先在页面中配置")
 		}
 	default:
 		return fmt.Errorf("未知引擎：%s", engine)
 	}
-	s.engineMu.Lock()
 	s.engine = engine
-	s.engineMu.Unlock()
 	return nil
+}
+
+// ConfigureTencent hot-swaps the Tencent client. Empty id+key clears it and
+// falls the engine back to paddle when it was on tencent (returns true).
+func (s *OCRService) ConfigureTencent(secretID, secretKey, region string) (bool, error) {
+	secretID, secretKey = strings.TrimSpace(secretID), strings.TrimSpace(secretKey)
+	if region = strings.TrimSpace(region); region == "" {
+		region = "ap-guangzhou"
+	}
+	if secretID == "" && secretKey == "" {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.tencent = nil
+		if s.engine == engineTencent {
+			s.engine = enginePaddle
+			return true, nil
+		}
+		return false, nil
+	}
+	if secretID == "" || secretKey == "" {
+		return false, fmt.Errorf("SecretId 与 SecretKey 不能只填一个")
+	}
+	tc, err := ocr.NewTencentClient(secretID, secretKey, region)
+	if err != nil {
+		return false, err
+	}
+	s.mu.Lock()
+	s.tencent = tc
+	s.mu.Unlock()
+	return false, nil
 }
 
 func NewOCRService(lang string) *OCRService {
 	if strings.TrimSpace(lang) == "" {
 		lang = "chi_sim+eng"
 	}
-	s := &OCRService{
+	return &OCRService{
 		lang:   lang,
 		client: ocr.NewOCRClient("http://127.0.0.1:8000/ocr"),
 		engine: enginePaddle,
 	}
-	secretID := strings.TrimSpace(os.Getenv("TENCENT_SECRET_ID"))
-	secretKey := strings.TrimSpace(os.Getenv("TENCENT_SECRET_KEY"))
-	if secretID != "" && secretKey != "" {
-		region := strings.TrimSpace(os.Getenv("TENCENT_OCR_REGION"))
-		tc, err := ocr.NewTencentClient(secretID, secretKey, region)
-		if err != nil {
-			AddUILog("腾讯云OCR客户端初始化失败：%v", err)
-		} else {
-			s.tencent = tc
-		}
-	}
-	if eng := strings.TrimSpace(os.Getenv("OCR_ENGINE")); eng == engineTencent {
-		if s.tencent != nil {
-			s.engine = engineTencent
-		} else {
-			AddUILog("OCR_ENGINE=tencent 但未配置腾讯云凭证，已降级为本地引擎")
-		}
-	}
-	return s
 }
 
 func (s *OCRService) Recognize(img image.Image) (OCRResult, error) {
@@ -107,8 +126,8 @@ func (s *OCRService) Recognize(img image.Image) (OCRResult, error) {
 		return OCRResult{}, fmt.Errorf("failed to encode image: %w", err)
 	}
 
-	if s.Engine() == engineTencent && s.tencent != nil {
-		resp, err := s.tencent.Recognize(b.Bytes())
+	if tc := s.tencentClient(); s.Engine() == engineTencent && tc != nil {
+		resp, err := tc.Recognize(b.Bytes())
 		if err == nil {
 			return resultFromResponse(resp, engineTencent), nil
 		}

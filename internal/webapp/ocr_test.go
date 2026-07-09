@@ -150,31 +150,35 @@ func TestEngineAccessors(t *testing.T) {
 	}
 }
 
-func TestNewOCRServiceEngineFromEnv(t *testing.T) {
-	t.Setenv("TENCENT_SECRET_ID", "")
-	t.Setenv("TENCENT_SECRET_KEY", "")
-	t.Setenv("OCR_ENGINE", "tencent")
+func TestConfigureTencent(t *testing.T) {
 	s := NewOCRService("")
-	if s.Engine() != enginePaddle {
-		t.Fatalf("missing creds must degrade to paddle, got %q", s.Engine())
-	}
 	if s.TencentAvailable() {
-		t.Fatal("tencent must be unavailable without creds")
+		t.Fatal("fresh service must not have tencent")
 	}
 
-	t.Setenv("TENCENT_SECRET_ID", "test-id")
-	t.Setenv("TENCENT_SECRET_KEY", "test-key")
-	s = NewOCRService("")
+	if _, err := s.ConfigureTencent("id-only", "", ""); err == nil {
+		t.Fatal("missing key must error")
+	}
+
+	reset, err := s.ConfigureTencent("test-id", "test-key", "")
+	if err != nil || reset {
+		t.Fatalf("configure: reset=%v err=%v", reset, err)
+	}
 	if !s.TencentAvailable() {
-		t.Fatal("tencent should be available with creds")
+		t.Fatal("tencent must be available after configure")
 	}
-	if s.Engine() != engineTencent {
-		t.Fatalf("OCR_ENGINE=tencent with creds should start on tencent, got %q", s.Engine())
+	if err := s.SetEngine(engineTencent); err != nil {
+		t.Fatalf("switch: %v", err)
 	}
 
-	t.Setenv("OCR_ENGINE", "")
-	s = NewOCRService("")
-	if s.Engine() != enginePaddle {
-		t.Fatalf("default engine must be paddle, got %q", s.Engine())
+	reset, err = s.ConfigureTencent("", "", "")
+	if err != nil {
+		t.Fatalf("clear: %v", err)
+	}
+	if !reset {
+		t.Fatal("clearing creds while on tencent must reset engine")
+	}
+	if s.TencentAvailable() || s.Engine() != enginePaddle {
+		t.Fatalf("after clear: available=%v engine=%q", s.TencentAvailable(), s.Engine())
 	}
 }
