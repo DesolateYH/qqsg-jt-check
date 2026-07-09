@@ -54,6 +54,7 @@ func newTestApp(t *testing.T) (*App, *gin.Engine) {
 		ocr:        fakeOCR{result: OCRResult{Name: "hero", OCRText: "hero 10"}},
 		screenshot: fakeScreenshot{img: img, path: screenshotPath, buf: b.Bytes()},
 		dataPath:   store.filePath,
+		settings:   NewSettingsStore(filepath.Join(tempDir, "settings.json")),
 	}
 	r := gin.New()
 	a.mountAPI(r)

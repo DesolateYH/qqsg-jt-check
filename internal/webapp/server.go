@@ -28,6 +28,7 @@ type App struct {
 	dataPath   string
 	pusher     *Pusher
 	pushCh     chan struct{}
+	settings   *SettingsStore
 }
 
 type OCRRecognizer interface {
@@ -47,6 +48,7 @@ func Run() error {
 	imageDir := filepath.Join(baseDir, "data", "screenshots")
 
 	store := NewStore(dataPath)
+	settings := NewSettingsStore(filepath.Join(baseDir, "data", "settings.json"))
 	app := &App{
 		store:      store,
 		ocr:        NewOCRService(os.Getenv("OCR_LANG")),
@@ -54,9 +56,15 @@ func Run() error {
 		dataPath:   dataPath,
 		pusher:     NewPusher(os.Getenv("REMOTE_URL"), os.Getenv("REMOTE_API_KEY"), store),
 		pushCh:     make(chan struct{}, 1),
+		settings:   settings,
 	}
 	if err := app.store.Load(); err != nil {
 		return err
+	}
+	if cfg, err := settings.Load(); err != nil {
+		AddUILog("读取本地配置失败：%v，按默认配置启动", err)
+	} else {
+		applySettings(app.ocr, cfg)
 	}
 	go app.watchDataFile()
 	go app.pushLoop()
@@ -112,6 +120,8 @@ func (a *App) mountAPI(r *gin.Engine) {
 		api.POST("/ocr", a.handleOCR)
 		api.GET("/ocr/engine", a.handleGetOCREngine)
 		api.PUT("/ocr/engine", a.handleSetOCREngine)
+		api.GET("/ocr/config", a.handleGetOCRConfig)
+		api.PUT("/ocr/config", a.handlePutOCRConfig)
 		api.POST("/upload", a.handleUploadOCR)
 		api.GET("/logs", a.handleLogs)
 		api.GET("/records", a.handleList)
