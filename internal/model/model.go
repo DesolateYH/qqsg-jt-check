@@ -3,13 +3,17 @@ package model
 import "time"
 
 type Record struct {
-	ID             string    `json:"id"`
-	Name           string    `json:"name"`
-	OCRText        string    `json:"ocr_text"`
-	ScreenshotPath string    `json:"screenshot_path"`
-	Count          int       `json:"count"`
-	CreatedAt      time.Time `json:"created_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	OCRText        string `json:"ocr_text"`
+	ScreenshotPath string `json:"screenshot_path"`
+	Count          int    `json:"count"`
+	// BatchID identifies the capture run this record came from: every row
+	// recognized by one click shares the same value. Format: YYYYMMDD + the
+	// run's sequence number within that day, e.g. "202607091", "202607092".
+	BatchID   string    `json:"batch_id,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 type ListQuery struct {
@@ -60,6 +64,7 @@ type PersonBatch struct {
 	ID         string    `json:"id"`
 	OCRText    string    `json:"ocr_text"`
 	Count      int       `json:"count"`
+	BatchID    string    `json:"batch_id,omitempty"`
 	Screenshot string    `json:"screenshot_path"`
 	UpdatedAt  time.Time `json:"updated_at"`
 	CreatedAt  time.Time `json:"created_at"`

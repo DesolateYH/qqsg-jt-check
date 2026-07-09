@@ -186,6 +186,7 @@ func (s *Store) GetPerson(name string, fuzzy bool) (*model.PersonSummary, []mode
 			ID:         r.ID,
 			OCRText:    r.OCRText,
 			Count:      r.Count,
+			BatchID:    r.BatchID,
 			Screenshot: r.ScreenshotPath,
 			UpdatedAt:  r.UpdatedAt,
 			CreatedAt:  r.CreatedAt,

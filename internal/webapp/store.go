@@ -91,7 +91,81 @@ func (s *Store) Load() error {
 		s.aliases[freshNorm] = alias
 	}
 	s.ensureSelfAliasesLocked()
+	if s.backfillBatchIDsLocked() {
+		return s.saveLocked()
+	}
 	return nil
+}
+
+// backfillBatchIDsLocked assigns BatchIDs to legacy records that predate the
+// batch concept. Records are grouped into capture runs by heuristic: same-day
+// records less than 10 minutes apart belong to the same run. Returns true when
+// anything was assigned.
+func (s *Store) backfillBatchIDsLocked() bool {
+	missing := make([]int, 0)
+	daySeq := make(map[string]int)
+	for i := range s.records {
+		if s.records[i].BatchID == "" {
+			missing = append(missing, i)
+			continue
+		}
+		day, seq := splitBatchID(s.records[i].BatchID)
+		if day != "" && seq > daySeq[day] {
+			daySeq[day] = seq
+		}
+	}
+	if len(missing) == 0 {
+		return false
+	}
+
+	sort.SliceStable(missing, func(a, b int) bool {
+		return s.records[missing[a]].CreatedAt.Before(s.records[missing[b]].CreatedAt)
+	})
+
+	lastDay := ""
+	var lastTime time.Time
+	for _, idx := range missing {
+		created := s.records[idx].CreatedAt
+		day := created.Format("20060102")
+		if day != lastDay || created.Sub(lastTime) > 10*time.Minute {
+			daySeq[day]++
+		}
+		lastDay = day
+		lastTime = created
+		s.records[idx].BatchID = day + intToString(daySeq[day])
+	}
+	return true
+}
+
+// splitBatchID splits "202607093" into ("20260709", 3).
+// Returns ("", 0) for malformed IDs.
+func splitBatchID(id string) (string, int) {
+	if len(id) < 9 {
+		return "", 0
+	}
+	day := id[:8]
+	seq, ok := model.TryParseInt(id[8:])
+	if !ok {
+		return "", 0
+	}
+	return day, seq
+}
+
+// NewBatchID returns the batch ID for a capture run starting at t: the date
+// plus the next unused run sequence number for that date.
+func (s *Store) NewBatchID(t time.Time) string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	day := t.Format("20060102")
+	maxSeq := 0
+	for i := range s.records {
+		d, seq := splitBatchID(s.records[i].BatchID)
+		if d == day && seq > maxSeq {
+			maxSeq = seq
+		}
+	}
+	return day + intToString(maxSeq+1)
 }
 
 func (s *Store) Reload() error {
@@ -99,6 +173,13 @@ func (s *Store) Reload() error {
 }
 
 func (s *Store) Add(name, ocrText, screenshotPath string, customTime ...time.Time) (Record, error) {
+	return s.AddWithBatch("", name, ocrText, screenshotPath, customTime...)
+}
+
+// AddWithBatch inserts a record tagged with the capture run's batch ID. All
+// rows recognized by one click are expected to share the same batchID (see
+// NewBatchID); an empty batchID gets backfilled heuristically on next Load.
+func (s *Store) AddWithBatch(batchID, name, ocrText, screenshotPath string, customTime ...time.Time) (Record, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -123,6 +204,7 @@ func (s *Store) Add(name, ocrText, screenshotPath string, customTime ...time.Tim
 		OCRText:        ocrText,
 		ScreenshotPath: screenshotPath,
 		Count:          current,
+		BatchID:        batchID,
 		CreatedAt:      now,
 		UpdatedAt:      now,
 	}
@@ -280,6 +362,7 @@ func (s *Store) ListPersonBatches(name string, fuzzy bool) PersonBatchResult {
 			ID:         r.ID,
 			OCRText:    r.OCRText,
 			Count:      r.Count,
+			BatchID:    r.BatchID,
 			Screenshot: r.ScreenshotPath,
 			UpdatedAt:  r.UpdatedAt,
 			CreatedAt:  r.CreatedAt,
@@ -393,14 +476,15 @@ func (s *Store) ClearAll() error {
 	return s.saveLocked()
 }
 
-func (s *Store) DeleteByBatchCount(batchCount int) (int, error) {
+// DeleteByBatchID removes every record captured in one run.
+func (s *Store) DeleteByBatchID(batchID string) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	next := make([]Record, 0, len(s.records))
 	deleted := 0
 	for i := range s.records {
-		if s.records[i].Count == batchCount {
+		if s.records[i].BatchID == batchID {
 			deleted++
 			continue
 		}
@@ -453,21 +537,30 @@ func (s *Store) MatchKnownName(name string, minScore float64) string {
 	return name
 }
 
-// DistinctBatchCounts returns all distinct Count values across all records, sorted ascending.
-func (s *Store) DistinctBatchCounts() []int {
+// DistinctBatchIDs returns all distinct batch IDs, newest first.
+func (s *Store) DistinctBatchIDs() []string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	seen := make(map[int]struct{}, 32)
+	seen := make(map[string]struct{}, 32)
 	for i := range s.records {
-		seen[s.records[i].Count] = struct{}{}
+		if id := s.records[i].BatchID; id != "" {
+			seen[id] = struct{}{}
+		}
 	}
-	counts := make([]int, 0, len(seen))
-	for c := range seen {
-		counts = append(counts, c)
+	ids := make([]string, 0, len(seen))
+	for id := range seen {
+		ids = append(ids, id)
 	}
-	sort.Ints(counts)
-	return counts
+	sort.Slice(ids, func(a, b int) bool {
+		dayA, seqA := splitBatchID(ids[a])
+		dayB, seqB := splitBatchID(ids[b])
+		if dayA != dayB {
+			return dayA > dayB
+		}
+		return seqA > seqB
+	})
+	return ids
 }
 
 func (s *Store) ExportCSV(ids []string) string {

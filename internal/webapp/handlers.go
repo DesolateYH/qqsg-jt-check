@@ -166,11 +166,17 @@ func (a *App) handleUploadOCR(c *gin.Context) {
 		}
 	}
 
+	batchTime := customTime
+	if batchTime.IsZero() {
+		batchTime = time.Now()
+	}
+	batchID := a.store.NewBatchID(batchTime)
+	AddUILog("本次统计批次：%s", batchID)
 	var last Record
 	var addedCount int
 	for _, rec := range records {
 		name := a.store.MatchKnownName(rec.Name, rosterMatchThreshold)
-		r, err := a.store.Add(name, rec.Count, savePath, customTime)
+		r, err := a.store.AddWithBatch(batchID, name, rec.Count, savePath, customTime)
 		if err != nil {
 			log.Printf("save record failed: %v", err)
 			continue
@@ -213,13 +219,20 @@ func (a *App) handleOCR(c *gin.Context) {
 			return
 		}
 
+		batchID := a.store.NewBatchID(time.Now())
+		AddUILog("本次统计批次：%s", batchID)
 		var last Record
 		for _, row := range result.Rows {
 			name := model.CleanName(strings.TrimSpace(row.Name))
 			if name == "" {
+				// Symbol-only player names get emptied by CleanName; keep the
+				// raw text rather than silently dropping the row.
+				name = strings.TrimSpace(row.Name)
+			}
+			if name == "" {
 				continue
 			}
-			record, addErr := a.store.Add(name, strings.TrimSpace(row.Number), result.ScreenshotPath, time.Time{})
+			record, addErr := a.store.AddWithBatch(batchID, name, strings.TrimSpace(row.Number), result.ScreenshotPath, time.Time{})
 			if addErr != nil {
 				log.Printf("save legacy record failed: %v", addErr)
 				AddUILog("保存识别记录失败：%v", addErr)
@@ -291,11 +304,13 @@ func (a *App) handleOCR(c *gin.Context) {
 		}
 	}
 
+	batchID := a.store.NewBatchID(time.Now())
+	AddUILog("本次统计批次：%s", batchID)
 	var last Record
 	var addedCount int
 	for _, rec := range records {
 		name := a.store.MatchKnownName(rec.Name, rosterMatchThreshold)
-		r, err := a.store.Add(name, rec.Count, path, time.Time{})
+		r, err := a.store.AddWithBatch(batchID, name, rec.Count, path, time.Time{})
 		if err != nil {
 			log.Printf("save record failed: %v", err)
 			continue
@@ -458,28 +473,29 @@ func (a *App) handleClearAll(c *gin.Context) {
 
 func (a *App) handleClearBatch(c *gin.Context) {
 	var req struct {
-		Count int `json:"count"`
+		BatchID string `json:"batch_id"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		fail(c, http.StatusBadRequest, 4001, "请求参数错误")
 		return
 	}
-	if req.Count <= 0 {
-		fail(c, http.StatusBadRequest, 4002, "批次号必须大于0")
+	req.BatchID = strings.TrimSpace(req.BatchID)
+	if req.BatchID == "" {
+		fail(c, http.StatusBadRequest, 4002, "批次号不能为空")
 		return
 	}
-	deleted, err := a.store.DeleteByBatchCount(req.Count)
+	deleted, err := a.store.DeleteByBatchID(req.BatchID)
 	if err != nil {
 		fail(c, http.StatusInternalServerError, 5006, "清空批次数据失败")
 		return
 	}
-	AddUILog("已清空第 %d 批次数据，共删除 %d 条记录", req.Count, deleted)
-	ok(c, gin.H{"deleted": deleted, "batch": req.Count})
+	AddUILog("已清空批次 %s，共删除 %d 条记录", req.BatchID, deleted)
+	ok(c, gin.H{"deleted": deleted, "batch": req.BatchID})
 	a.triggerPush()
 }
 
 func (a *App) handleBatchCounts(c *gin.Context) {
-	ok(c, gin.H{"items": a.store.DistinctBatchCounts()})
+	ok(c, gin.H{"items": a.store.DistinctBatchIDs()})
 }
 
 type galleryImage struct {

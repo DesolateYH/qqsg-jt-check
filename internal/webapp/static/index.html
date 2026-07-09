@@ -839,7 +839,7 @@ async function loadCurrentDetail() {
       const itemJson = JSON.stringify(item).replace(/"/g, '&quot;');
       tr.innerHTML = `
         <td>${item.ocr_text || '-'}</td>
-        <td>${item.count}</td>
+        <td>${item.batch_id ? formatBatchID(item.batch_id) : item.count}</td>
         <td>${formatDate(item.updated_at)}</td>
         <td title="${item.screenshot_path || ''}" style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${item.screenshot_path || '-'}</td>
         <td>
@@ -933,6 +933,13 @@ async function resetAllCounts() {
 }
 
 /* === Clear Batch === */
+// Batch IDs look like "202607092" = date 2026-07-09, run #2 of that day.
+function formatBatchID(id) {
+  const s = String(id || '');
+  if (s.length < 9) return s;
+  return `${s.slice(0,4)}-${s.slice(4,6)}-${s.slice(6,8)} 第${s.slice(8)}次`;
+}
+
 async function loadBatchCounts() {
   try {
     const json = await apiJSON('/api/records/batch-counts');
@@ -940,8 +947,8 @@ async function loadBatchCounts() {
     const sel = document.getElementById('batchCountSelect');
     const prev = sel.value;
     sel.innerHTML = '<option value="">选择批次...</option>';
-    (json.data.items || []).forEach(c => {
-      sel.innerHTML += `<option value="${c}">第 ${c} 批次</option>`;
+    (json.data.items || []).forEach(id => {
+      sel.innerHTML += `<option value="${id}">${formatBatchID(id)}</option>`;
     });
     if (prev) sel.value = prev;
   } catch (_) {}
@@ -949,15 +956,15 @@ async function loadBatchCounts() {
 
 async function clearBatch() {
   const sel = document.getElementById('batchCountSelect');
-  const count = parseInt(sel.value);
-  if (!count) { setStatus('请先选择要清空的批次', 'error'); return; }
-  if (!confirm(`确认要清空第 ${count} 批次的全部数据吗？此操作不可恢复。`)) return;
+  const batchId = sel.value;
+  if (!batchId) { setStatus('请先选择要清空的批次', 'error'); return; }
+  if (!confirm(`确认要清空批次 ${formatBatchID(batchId)}（${batchId}）的全部数据吗？此操作不可恢复。`)) return;
   const json = await apiJSON('/api/records/clear-batch', {
     method: 'POST',
-    body: JSON.stringify({ count })
+    body: JSON.stringify({ batch_id: batchId })
   });
   if (json.code !== 0) { setStatus(json.msg, 'error'); return; }
-  setStatus(`已清空第 ${count} 批次，共删除 ${json.data.deleted} 条记录`);
+  setStatus(`已清空批次 ${formatBatchID(batchId)}，共删除 ${json.data.deleted} 条记录`);
   await loadBatchCounts();
   await loadPeople();
 }

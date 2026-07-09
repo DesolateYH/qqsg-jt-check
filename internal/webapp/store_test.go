@@ -411,3 +411,96 @@ func TestReloadDoesNotAccumulateAliases(t *testing.T) {
 		}
 	}
 }
+
+func TestBatchIDLifecycle(t *testing.T) {
+	s := newTestStore(t)
+	now := time.Date(2026, 7, 9, 22, 0, 0, 0, time.Local)
+	day := now.Format("20060102")
+
+	// First run of the day.
+	b1 := s.NewBatchID(now)
+	if b1 != day+"1" {
+		t.Fatalf("first batch id = %q, want %q", b1, day+"1")
+	}
+	r1, _ := s.AddWithBatch(b1, "alice", "10", "a.png")
+	r2, _ := s.AddWithBatch(b1, "bob", "11", "a.png")
+	if r1.BatchID != b1 || r2.BatchID != b1 {
+		t.Fatalf("rows of one run must share the batch id: %q %q", r1.BatchID, r2.BatchID)
+	}
+
+	// Second run of the same day: everyone captured gets the SAME new id,
+	// regardless of how many times each person appeared before.
+	b2 := s.NewBatchID(now)
+	if b2 != day+"2" {
+		t.Fatalf("second batch id = %q, want %q", b2, day+"2")
+	}
+	r3, _ := s.AddWithBatch(b2, "alice", "12", "b.png")
+	if r3.BatchID != b2 {
+		t.Fatalf("alice's second record batch = %q, want %q", r3.BatchID, b2)
+	}
+
+	ids := s.DistinctBatchIDs()
+	if len(ids) != 2 || ids[0] != b2 || ids[1] != b1 {
+		t.Fatalf("distinct ids = %v, want [%s %s]", ids, b2, b1)
+	}
+
+	// Deleting a batch removes exactly that run.
+	deleted, err := s.DeleteByBatchID(b1)
+	if err != nil {
+		t.Fatalf("delete batch failed: %v", err)
+	}
+	if deleted != 2 {
+		t.Fatalf("deleted = %d, want 2", deleted)
+	}
+	res := s.List(ListQuery{})
+	if len(res.Items) != 1 || res.Items[0].BatchID != b2 {
+		t.Fatalf("remaining records wrong: %+v", res.Items)
+	}
+}
+
+func TestBatchIDBackfillLegacyRecords(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "records.json")
+	mk := func(name string, at time.Time) model.Record {
+		return model.Record{
+			ID: model.NewID(), Name: name, OCRText: "1", Count: 1,
+			CreatedAt: at, UpdatedAt: at,
+		}
+	}
+	d1 := time.Date(2026, 7, 8, 10, 0, 0, 0, time.Local)
+	d2 := time.Date(2026, 7, 8, 14, 0, 0, 0, time.Local) // same day, later run
+	d3 := time.Date(2026, 7, 9, 9, 0, 0, 0, time.Local)  // next day
+	data := model.PersistedData{Records: []model.Record{
+		mk("a", d1), mk("b", d1.Add(3*time.Second)),
+		mk("a", d2), mk("c", d2.Add(5*time.Second)),
+		mk("a", d3),
+	}}
+	b, _ := json.Marshal(data)
+	if err := os.WriteFile(p, b, 0o644); err != nil {
+		t.Fatalf("write fixture: %v", err)
+	}
+
+	s := NewStore(p)
+	if err := s.Load(); err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	res := s.List(ListQuery{SortBy: "created_at", Order: "asc"})
+	got := make([]string, 0, len(res.Items))
+	for _, r := range res.Items {
+		got = append(got, r.BatchID)
+	}
+	want := []string{"202607081", "202607081", "202607082", "202607082", "202607091"}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("backfill ids = %v, want %v", got, want)
+		}
+	}
+
+	// Backfill must be persisted so it does not depend on load order again.
+	s2 := NewStore(p)
+	if err := s2.Load(); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+	if s2.NewBatchID(d3) != "202607092" {
+		t.Fatalf("next batch id after backfill = %q, want 202607092", s2.NewBatchID(d3))
+	}
+}
