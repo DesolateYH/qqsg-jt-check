@@ -9,32 +9,113 @@ import (
 	"os/exec"
 	"regexp"
 	"strings"
+	"sync"
 
 	"qqsg-jt-check/internal/ocr"
 )
 
+// Engine identifiers recorded on OCRResult.Engine and used by the
+// /api/ocr/engine switch. Tesseract is label-only (not user-selectable).
+const (
+	enginePaddle    = "paddle"
+	engineTencent   = "tencent"
+	engineTesseract = "tesseract"
+)
+
+// tencentRecognizer is satisfied by *ocr.TencentClient; tests inject a fake.
+type tencentRecognizer interface {
+	Recognize(imgData []byte) (*ocr.OCRResponse, error)
+}
+
 type OCRService struct {
 	lang   string
 	client *ocr.OCRClient
+
+	engineMu sync.RWMutex
+	engine   string // enginePaddle (default) or engineTencent
+
+	// tencent is nil when TENCENT_SECRET_ID/KEY are not configured.
+	tencent tencentRecognizer
+}
+
+// Engine returns the currently selected engine, defaulting to paddle.
+func (s *OCRService) Engine() string {
+	s.engineMu.RLock()
+	defer s.engineMu.RUnlock()
+	if s.engine == "" {
+		return enginePaddle
+	}
+	return s.engine
+}
+
+// TencentAvailable reports whether Tencent credentials were configured.
+func (s *OCRService) TencentAvailable() bool {
+	return s.tencent != nil
+}
+
+// SetEngine switches the active engine. Selecting tencent without
+// credentials is rejected so the UI can surface the reason.
+func (s *OCRService) SetEngine(engine string) error {
+	switch engine {
+	case enginePaddle:
+	case engineTencent:
+		if s.tencent == nil {
+			return fmt.Errorf("未配置腾讯云凭证（需设置 TENCENT_SECRET_ID / TENCENT_SECRET_KEY）")
+		}
+	default:
+		return fmt.Errorf("未知引擎：%s", engine)
+	}
+	s.engineMu.Lock()
+	s.engine = engine
+	s.engineMu.Unlock()
+	return nil
 }
 
 func NewOCRService(lang string) *OCRService {
 	if strings.TrimSpace(lang) == "" {
 		lang = "chi_sim+eng"
 	}
-	return &OCRService{
+	s := &OCRService{
 		lang:   lang,
 		client: ocr.NewOCRClient("http://127.0.0.1:8000/ocr"),
+		engine: enginePaddle,
 	}
+	secretID := strings.TrimSpace(os.Getenv("TENCENT_SECRET_ID"))
+	secretKey := strings.TrimSpace(os.Getenv("TENCENT_SECRET_KEY"))
+	if secretID != "" && secretKey != "" {
+		region := strings.TrimSpace(os.Getenv("TENCENT_OCR_REGION"))
+		tc, err := ocr.NewTencentClient(secretID, secretKey, region)
+		if err != nil {
+			AddUILog("腾讯云OCR客户端初始化失败：%v", err)
+		} else {
+			s.tencent = tc
+		}
+	}
+	if eng := strings.TrimSpace(os.Getenv("OCR_ENGINE")); eng == engineTencent {
+		if s.tencent != nil {
+			s.engine = engineTencent
+		} else {
+			AddUILog("OCR_ENGINE=tencent 但未配置腾讯云凭证，已降级为本地引擎")
+		}
+	}
+	return s
 }
 
 func (s *OCRService) Recognize(img image.Image) (OCRResult, error) {
-	// Try Python OCR service first
 	var b bytes.Buffer
 	if err := png.Encode(&b, img); err != nil {
 		return OCRResult{}, fmt.Errorf("failed to encode image: %w", err)
 	}
 
+	if s.Engine() == engineTencent && s.tencent != nil {
+		resp, err := s.tencent.Recognize(b.Bytes())
+		if err == nil {
+			return resultFromResponse(resp, engineTencent), nil
+		}
+		AddUILog("腾讯云OCR识别失败：%v，回退本地识别", err)
+	}
+
+	// Try Python OCR service first
 	resp, err := s.client.Recognize(b.Bytes())
 	if err != nil {
 		// The service may have died mid-request (e.g. another exiting app
@@ -50,23 +131,7 @@ func (s *OCRService) Recognize(img image.Image) (OCRResult, error) {
 		}
 	}
 	if err == nil {
-		texts := make([]string, 0, len(resp.Data))
-		items := make([]OCRItem, 0, len(resp.Data))
-		for _, it := range resp.Data {
-			texts = append(texts, it.Text)
-			items = append(items, OCRItem{
-				Text:       it.Text,
-				Confidence: it.Confidence,
-				Box:        it.Box,
-			})
-		}
-		text := strings.Join(texts, "\n")
-		text = normalizeText(text)
-		return OCRResult{
-			Name:    extractName(text),
-			OCRText: text,
-			Items:   items,
-		}, nil
+		return resultFromResponse(resp, enginePaddle), nil
 	}
 
 	// Log the error to help debugging, but don't stop execution
@@ -101,7 +166,30 @@ func (s *OCRService) Recognize(img image.Image) (OCRResult, error) {
 	return OCRResult{
 		Name:    extractName(text),
 		OCRText: text,
+		Engine:  engineTesseract,
 	}, nil
+}
+
+// resultFromResponse converts a service response (Python or Tencent, same
+// shape) into an OCRResult labeled with the producing engine.
+func resultFromResponse(resp *ocr.OCRResponse, engine string) OCRResult {
+	texts := make([]string, 0, len(resp.Data))
+	items := make([]OCRItem, 0, len(resp.Data))
+	for _, it := range resp.Data {
+		texts = append(texts, it.Text)
+		items = append(items, OCRItem{
+			Text:       it.Text,
+			Confidence: it.Confidence,
+			Box:        it.Box,
+		})
+	}
+	text := normalizeText(strings.Join(texts, "\n"))
+	return OCRResult{
+		Name:    extractName(text),
+		OCRText: text,
+		Items:   items,
+		Engine:  engine,
+	}
 }
 
 // RecognizeDigitsCrop crops img to the axis-aligned bounding box of the given

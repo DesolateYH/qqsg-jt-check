@@ -84,6 +84,7 @@ type APIResponse struct {
 type OCRResult struct {
 	Name    string    `json:"name"`
 	OCRText string    `json:"ocr_text"`
+	Engine  string    `json:"engine,omitempty"`
 	Items   []OCRItem `json:"items,omitempty"`
 }
 
