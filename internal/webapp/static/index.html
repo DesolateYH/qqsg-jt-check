@@ -271,6 +271,7 @@
                 <option value="paddle">本地 Paddle</option>
                 <option value="tencent">腾讯云 OCR</option>
               </select>
+              <button id="btnOcrConfig" class="btn btn-ghost btn-sm">配置凭证</button>
               <span id="ocrEngineHint" style="font-size:12px;color:#94a3b8"></span>
             </div>
             <div class="preview-area">
@@ -484,6 +485,33 @@
       </div>
       <div class="modal-footer">
         <button id="btnSubmitAdd" class="btn btn-primary">新增</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="ocrConfigModal" class="modal-overlay">
+    <div class="modal modal--sm">
+      <div class="modal-head">
+        <h3 class="modal-title">腾讯云 OCR 凭证</h3>
+        <button id="btnCloseOcrConfig" class="btn btn-secondary btn-sm">关闭</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-group">
+          <label class="form-label">SecretId</label>
+          <input id="cfgSecretId" class="form-input form-input--full" autocomplete="off" />
+        </div>
+        <div class="form-group">
+          <label class="form-label">SecretKey</label>
+          <input id="cfgSecretKey" type="password" class="form-input form-input--full" autocomplete="new-password" />
+        </div>
+        <div class="form-group">
+          <label class="form-label">地域（可选）</label>
+          <input id="cfgRegion" class="form-input form-input--full" placeholder="ap-guangzhou" />
+        </div>
+        <div style="font-size:12px;color:#94a3b8">两项都清空并保存可清除凭证；凭证保存在本地 data/settings.json，请勿外传该文件。</div>
+      </div>
+      <div class="modal-footer">
+        <button id="btnSaveOcrConfig" class="btn btn-primary">保存</button>
       </div>
     </div>
   </div>
@@ -1344,39 +1372,77 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && galleryModalEl.classList.contains('open')) closeGalleryModal();
 });
 
-/* === OCR Engine Switch === */
-async function initOcrEngine() {
+/* === OCR Engine & Credentials === */
+let ocrEngineCurrent = 'paddle';
+let ocrConfigState = null;
+async function refreshOcrConfig() {
   const sel = document.getElementById('ocrEngine');
   const hint = document.getElementById('ocrEngineHint');
-  let current = 'paddle';
   try {
-    const json = await apiJSON('/api/ocr/engine');
-    if (json.code !== 0) return;
-    current = json.data.engine;
-    sel.value = current;
-    if (!json.data.tencentAvailable) {
-      sel.querySelector('option[value="tencent"]').disabled = true;
-      hint.textContent = '未配置腾讯云凭证';
-    }
+    const json = await apiJSON('/api/ocr/config');
+    if (json.code !== 0) return null;
+    const d = json.data;
+    ocrConfigState = d;
+    ocrEngineCurrent = d.engine;
+    sel.value = d.engine;
+    sel.querySelector('option[value="tencent"]').disabled = !d.tencentAvailable;
+    hint.textContent = d.tencentAvailable ? '' : (d.configured ? '腾讯云客户端初始化失败' : '未配置腾讯云凭证');
+    return d;
   } catch (e) {
-    return;
+    return null;
   }
+}
+function initOcrEngine() {
+  const sel = document.getElementById('ocrEngine');
+  refreshOcrConfig();
   sel.onchange = async () => {
     try {
       const json = await apiJSON('/api/ocr/engine', { method: 'PUT', body: JSON.stringify({ engine: sel.value }) });
       if (json.code !== 0) {
         setStatus(json.msg, 'error');
-        sel.value = current;
+        sel.value = ocrEngineCurrent;
         return;
       }
-      current = json.data.engine;
-      setStatus('识别引擎已切换：' + (current === 'tencent' ? '腾讯云 OCR' : '本地 Paddle'));
+      ocrEngineCurrent = json.data.engine;
+      setStatus('识别引擎已切换：' + (ocrEngineCurrent === 'tencent' ? '腾讯云 OCR' : '本地 Paddle'));
     } catch (e) {
       setStatus('切换引擎失败：' + e.message, 'error');
-      sel.value = current;
+      sel.value = ocrEngineCurrent;
     }
   };
 }
+const ocrConfigModal = document.getElementById('ocrConfigModal');
+document.getElementById('btnOcrConfig').onclick = async () => {
+  const d = await refreshOcrConfig();
+  document.getElementById('cfgSecretId').value = '';
+  document.getElementById('cfgSecretKey').value = '';
+  document.getElementById('cfgRegion').value = '';
+  document.getElementById('cfgSecretId').placeholder = d && d.configured ? d.secretIdMasked : '';
+  document.getElementById('cfgSecretKey').placeholder = d && d.configured ? '留空保持不变' : '';
+  document.getElementById('cfgRegion').placeholder = (d && d.region) || 'ap-guangzhou';
+  ocrConfigModal.classList.add('open');
+};
+document.getElementById('btnCloseOcrConfig').onclick = () => ocrConfigModal.classList.remove('open');
+ocrConfigModal.addEventListener('click', e => { if (e.target === ocrConfigModal) ocrConfigModal.classList.remove('open'); });
+document.getElementById('btnSaveOcrConfig').onclick = async () => {
+  const body = {
+    secret_id: document.getElementById('cfgSecretId').value.trim(),
+    secret_key: document.getElementById('cfgSecretKey').value.trim(),
+    region: document.getElementById('cfgRegion').value.trim(),
+  };
+  if (!body.secret_id && !body.secret_key && ocrConfigState && ocrConfigState.configured) {
+    if (!confirm('将清除已保存的腾讯云凭证，确认？')) return;
+  }
+  try {
+    const json = await apiJSON('/api/ocr/config', { method: 'PUT', body: JSON.stringify(body) });
+    if (json.code !== 0) { setStatus(json.msg, 'error'); return; }
+    ocrConfigModal.classList.remove('open');
+    setStatus(json.data.configured ? '腾讯云凭证已保存' : '腾讯云凭证已清除');
+    await refreshOcrConfig();
+  } catch (e) {
+    setStatus('保存失败：' + e.message, 'error');
+  }
+};
 
 /* === Init === */
 startLogPolling();
