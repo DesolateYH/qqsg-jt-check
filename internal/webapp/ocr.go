@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"regexp"
 	"strings"
+	"sync"
 
 	"qqsg-jt-check/internal/ocr"
 )
@@ -21,9 +22,53 @@ const (
 	engineTesseract = "tesseract"
 )
 
+// tencentRecognizer is satisfied by *ocr.TencentClient; tests inject a fake.
+type tencentRecognizer interface {
+	Recognize(imgData []byte) (*ocr.OCRResponse, error)
+}
+
 type OCRService struct {
 	lang   string
 	client *ocr.OCRClient
+
+	engineMu sync.RWMutex
+	engine   string // enginePaddle (default) or engineTencent
+
+	// tencent is nil when TENCENT_SECRET_ID/KEY are not configured.
+	tencent tencentRecognizer
+}
+
+// Engine returns the currently selected engine, defaulting to paddle.
+func (s *OCRService) Engine() string {
+	s.engineMu.RLock()
+	defer s.engineMu.RUnlock()
+	if s.engine == "" {
+		return enginePaddle
+	}
+	return s.engine
+}
+
+// TencentAvailable reports whether Tencent credentials were configured.
+func (s *OCRService) TencentAvailable() bool {
+	return s.tencent != nil
+}
+
+// SetEngine switches the active engine. Selecting tencent without
+// credentials is rejected so the UI can surface the reason.
+func (s *OCRService) SetEngine(engine string) error {
+	switch engine {
+	case enginePaddle:
+	case engineTencent:
+		if s.tencent == nil {
+			return fmt.Errorf("未配置腾讯云凭证（需设置 TENCENT_SECRET_ID / TENCENT_SECRET_KEY）")
+		}
+	default:
+		return fmt.Errorf("未知引擎：%s", engine)
+	}
+	s.engineMu.Lock()
+	s.engine = engine
+	s.engineMu.Unlock()
+	return nil
 }
 
 func NewOCRService(lang string) *OCRService {
@@ -37,12 +82,20 @@ func NewOCRService(lang string) *OCRService {
 }
 
 func (s *OCRService) Recognize(img image.Image) (OCRResult, error) {
-	// Try Python OCR service first
 	var b bytes.Buffer
 	if err := png.Encode(&b, img); err != nil {
 		return OCRResult{}, fmt.Errorf("failed to encode image: %w", err)
 	}
 
+	if s.Engine() == engineTencent && s.tencent != nil {
+		resp, err := s.tencent.Recognize(b.Bytes())
+		if err == nil {
+			return resultFromResponse(resp, engineTencent), nil
+		}
+		AddUILog("腾讯云OCR识别失败：%v，回退本地识别", err)
+	}
+
+	// Try Python OCR service first
 	resp, err := s.client.Recognize(b.Bytes())
 	if err != nil {
 		// The service may have died mid-request (e.g. another exiting app
