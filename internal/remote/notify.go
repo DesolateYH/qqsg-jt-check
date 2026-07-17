@@ -99,5 +99,40 @@ func buildNotifyMessage(now time.Time, batchID string, people []unchangedPerson)
 		b.WriteString(line)
 		used += n
 	}
+	b.WriteString("\n\n【军团频道通知】")
+	for _, seg := range buildChannelNotice(people) {
+		b.WriteString("\n" + seg)
+	}
 	return b.String()
+}
+
+// maxChannelSegmentRunes is the in-game channel message length limit; longer
+// rosters are split into multiple paste-ready lines.
+const maxChannelSegmentRunes = 100
+
+// buildChannelNotice renders in-game channel paste lines. The first segment
+// carries the announcement prefix; every segment starts with /C20, stays
+// within maxChannelSegmentRunes runes and ends with "。".
+func buildChannelNotice(people []unchangedPerson) []string {
+	if len(people) == 0 {
+		return nil
+	}
+	var segs []string
+	cur := "/C20公布一下今天没做福利的名单，"
+	hasName := false
+	for _, p := range people {
+		sep := ""
+		if hasName {
+			sep = "，"
+		}
+		// +1 reserves room for the trailing "。".
+		if hasName && len([]rune(cur))+len([]rune(sep+p.Name))+1 > maxChannelSegmentRunes {
+			segs = append(segs, cur+"。")
+			cur = "/C20"
+			sep = ""
+		}
+		cur += sep + p.Name
+		hasName = true
+	}
+	return append(segs, cur+"。")
 }

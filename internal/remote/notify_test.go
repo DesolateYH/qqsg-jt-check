@@ -94,7 +94,9 @@ func TestBuildNotifyMessage(t *testing.T) {
 		"最新批次：202607181\n" +
 		"未变化（2 人）：\n" +
 		"张三（当前次数 3，连续 4 天未做福利）\n" +
-		"李四（当前次数 5，连续 2 天未做福利）"
+		"李四（当前次数 5，连续 2 天未做福利）\n" +
+		"\n【军团频道通知】\n" +
+		"/C20公布一下今天没做福利的名单，张三，李四。"
 	if msg != want {
 		t.Fatalf("msg =\n%s\nwant\n%s", msg, want)
 	}
@@ -118,11 +120,64 @@ func TestBuildNotifyMessageTruncates(t *testing.T) {
 		people[i] = unchangedPerson{Name: "很长很长的游戏角色名字", Count: "12", Streak: 3}
 	}
 	msg := buildNotifyMessage(now, "202607181", people)
-	if got := len([]rune(msg)); got > 4000+30 {
-		t.Fatalf("message rune length = %d, want <= ~4000", got)
+	roster, _, found := strings.Cut(msg, "\n\n【军团频道通知】")
+	if !found {
+		t.Fatalf("message should contain channel notice section")
 	}
-	if !strings.Contains(msg, "……等共 300 人") {
-		t.Fatalf("truncated message should mention total, got tail: %s", msg[len(msg)-90:])
+	if got := len([]rune(roster)); got > 4000+30 {
+		t.Fatalf("roster rune length = %d, want <= ~4000", got)
+	}
+	if !strings.Contains(roster, "……等共 300 人") {
+		t.Fatalf("truncated roster should mention total, got tail: %s", roster[len(roster)-90:])
+	}
+}
+
+func TestBuildChannelNoticeSingleSegment(t *testing.T) {
+	segs := buildChannelNotice([]unchangedPerson{
+		{Name: "张三"}, {Name: "李四"},
+	})
+	want := []string{"/C20公布一下今天没做福利的名单，张三，李四。"}
+	if len(segs) != 1 || segs[0] != want[0] {
+		t.Fatalf("segs = %q, want %q", segs, want)
+	}
+}
+
+func TestBuildChannelNoticeSplits(t *testing.T) {
+	people := make([]unchangedPerson, 40)
+	for i := range people {
+		people[i] = unchangedPerson{Name: "游戏角色名字"}
+	}
+	segs := buildChannelNotice(people)
+	if len(segs) < 2 {
+		t.Fatalf("expected multiple segments, got %d: %q", len(segs), segs)
+	}
+	totalNames := 0
+	for i, seg := range segs {
+		if !strings.HasPrefix(seg, "/C20") {
+			t.Fatalf("segment %d should start with /C20: %q", i, seg)
+		}
+		if !strings.HasSuffix(seg, "。") {
+			t.Fatalf("segment %d should end with 。: %q", i, seg)
+		}
+		if got := len([]rune(seg)); got > 100 {
+			t.Fatalf("segment %d rune length = %d, want <= 100: %q", i, got, seg)
+		}
+		totalNames += strings.Count(seg, "游戏角色名字")
+	}
+	if totalNames != 40 {
+		t.Fatalf("names across segments = %d, want 40", totalNames)
+	}
+	if !strings.HasPrefix(segs[0], "/C20公布一下今天没做福利的名单，") {
+		t.Fatalf("first segment should carry announcement prefix: %q", segs[0])
+	}
+	if strings.Contains(segs[1], "公布一下") {
+		t.Fatalf("continuation segment should not repeat announcement: %q", segs[1])
+	}
+}
+
+func TestBuildChannelNoticeEmpty(t *testing.T) {
+	if segs := buildChannelNotice(nil); segs != nil {
+		t.Fatalf("segs = %q, want nil", segs)
 	}
 }
 
