@@ -25,6 +25,19 @@ go run .
 
 腾讯云 OCR：在页面"截图与识别"面板点击"配置凭证"填写 SecretId/SecretKey（腾讯云控制台 → 访问管理 → API 密钥管理），保存即生效；凭证与引擎选择保存在本地 `data/settings.json`（已 gitignore，含敏感信息请勿外传）。
 
+### QQ 群消息推送
+
+远程服务端（`cmd/server`）支持把"最新批次未变化名单"推送到 QQ 群，依赖同机部署的 napcat（OneBot11 HTTP）：
+
+| 环境变量 | 说明 | 示例 |
+| --- | --- | --- |
+| `NAPCAT_URL` | napcat 的 OneBot11 HTTP 地址，不设置则禁用群推送 | `http://127.0.0.1:3000` |
+| `NAPCAT_TOKEN` | napcat access token，无则留空 | |
+
+接口：`POST /api/notify`，Body `{"group_id": 123456789}`，鉴权同 `/api/push`（`X-API-Key`）。
+
+本地页面用法：在"数据推送"面板填写推送地址、API Key 和 QQ 群号，点击"推送到QQ群"。本地会先同步数据到远程服务端，再由服务端组装消息并经 napcat 发送，保证群消息基于最新数据。
+
 ## 4. API 列表
 - `POST /api/screenshot`：执行截图，返回 `image/png` 二进制
 - `POST /api/ocr`：截图 + OCR + 落库

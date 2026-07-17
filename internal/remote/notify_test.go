@@ -1,0 +1,223 @@
+package remote
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"qqsg-jt-check/internal/model"
+)
+
+func rec(name, ocrText, batchID string, createdAt time.Time) model.Record {
+	return model.Record{
+		ID:        name + "-" + batchID,
+		Name:      name,
+		OCRText:   ocrText,
+		BatchID:   batchID,
+		CreatedAt: createdAt,
+		UpdatedAt: createdAt,
+	}
+}
+
+func newTestStore(t *testing.T, records []model.Record) *Store {
+	t.Helper()
+	s := NewStore(filepath.Join(t.TempDir(), "remote.json"))
+	if err := s.Load(); err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if err := s.ReplaceAll(model.PersistedData{Records: records}); err != nil {
+		t.Fatalf("replace: %v", err)
+	}
+	return s
+}
+
+func TestUnchangedPeople(t *testing.T) {
+	t1 := time.Date(2026, 7, 17, 10, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 7, 17, 11, 0, 0, 0, time.UTC)
+	t3 := time.Date(2026, 7, 18, 10, 0, 0, 0, time.UTC)
+	s := newTestStore(t, []model.Record{
+		// 张三：3 批全相同，最新批在 B3 → 未变化，streak 3
+		rec("张三", "3", "202607171", t1),
+		rec("张三", "3", "202607172", t2),
+		rec("张三", "3", "202607181", t3),
+		// 李四：最新批 5，上一批 4 → 有变化，不计入
+		rec("李四", "4", "202607172", t2),
+		rec("李四", "5", "202607181", t3),
+		// 王五：两条相同但都在旧批次，不在最新批 → 不计入
+		rec("王五", "2", "202607171", t1),
+		rec("王五", "2", "202607172", t2),
+		// 赵六：只有最新批一条记录（首次出现）→ 不计入
+		rec("赵六", "7", "202607181", t3),
+		// 钱七：最新批与上一批相同 → 未变化，streak 2
+		rec("钱七", "9 ", "202607172", t2),
+		rec("钱七", " 9", "202607181", t3),
+	})
+
+	batchID, people := s.UnchangedPeople()
+	if batchID != "202607181" {
+		t.Fatalf("batchID = %q, want 202607181", batchID)
+	}
+	if len(people) != 2 {
+		t.Fatalf("people = %+v, want 2 entries", people)
+	}
+	// streak 降序：张三(3) 在前，钱七(2) 在后
+	if people[0].Name != "张三" || people[0].Count != "3" || people[0].Streak != 3 {
+		t.Fatalf("people[0] = %+v", people[0])
+	}
+	if people[1].Name != "钱七" || people[1].Count != "9" || people[1].Streak != 2 {
+		t.Fatalf("people[1] = %+v", people[1])
+	}
+}
+
+func TestUnchangedPeopleEmptyStore(t *testing.T) {
+	s := newTestStore(t, nil)
+	batchID, people := s.UnchangedPeople()
+	if batchID != "" || len(people) != 0 {
+		t.Fatalf("got (%q, %+v), want empty", batchID, people)
+	}
+}
+
+func TestBuildNotifyMessage(t *testing.T) {
+	now := time.Date(2026, 7, 18, 21, 30, 0, 0, time.UTC)
+	msg := buildNotifyMessage(now, "202607181", []unchangedPerson{
+		{Name: "张三", Count: "3", Streak: 4},
+		{Name: "李四", Count: "5", Streak: 2},
+	})
+	want := "【集团检查】2026-07-18 21:30\n" +
+		"最新批次：202607181\n" +
+		"未变化（2 人）：\n" +
+		"张三（次数 3，连续 4 批未变）\n" +
+		"李四（次数 5，连续 2 批未变）"
+	if msg != want {
+		t.Fatalf("msg =\n%s\nwant\n%s", msg, want)
+	}
+}
+
+func TestBuildNotifyMessageEmpty(t *testing.T) {
+	now := time.Date(2026, 7, 18, 21, 30, 0, 0, time.UTC)
+	msg := buildNotifyMessage(now, "202607181", nil)
+	want := "【集团检查】2026-07-18 21:30\n" +
+		"最新批次：202607181\n" +
+		"本批次无未变化人员"
+	if msg != want {
+		t.Fatalf("msg =\n%s\nwant\n%s", msg, want)
+	}
+}
+
+func TestBuildNotifyMessageTruncates(t *testing.T) {
+	now := time.Date(2026, 7, 18, 21, 30, 0, 0, time.UTC)
+	people := make([]unchangedPerson, 300)
+	for i := range people {
+		people[i] = unchangedPerson{Name: "很长很长的游戏角色名字", Count: "12", Streak: 3}
+	}
+	msg := buildNotifyMessage(now, "202607181", people)
+	if got := len([]rune(msg)); got > 4000+30 {
+		t.Fatalf("message rune length = %d, want <= ~4000", got)
+	}
+	if !strings.Contains(msg, "……等共 300 人") {
+		t.Fatalf("truncated message should mention total, got tail: %s", msg[len(msg)-90:])
+	}
+}
+
+func newNotifyEngine(t *testing.T, napcatURL string, records []model.Record) *gin.Engine {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	s := NewServer(filepath.Join(t.TempDir(), "remote.json"), "0", "", napcatURL, "")
+	if err := s.store.Load(); err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if err := s.store.ReplaceAll(model.PersistedData{Records: records}); err != nil {
+		t.Fatalf("replace: %v", err)
+	}
+	r := gin.New()
+	r.POST("/api/notify", s.handleNotify)
+	return r
+}
+
+func TestHandleNotifySendsToNapcat(t *testing.T) {
+	var gotBody []byte
+	napcatSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotBody, _ = io.ReadAll(r.Body)
+		_, _ = w.Write([]byte(`{"status":"ok","retcode":0}`))
+	}))
+	defer napcatSrv.Close()
+
+	t2 := time.Date(2026, 7, 17, 11, 0, 0, 0, time.UTC)
+	t3 := time.Date(2026, 7, 18, 10, 0, 0, 0, time.UTC)
+	r := newNotifyEngine(t, napcatSrv.URL, []model.Record{
+		rec("张三", "3", "202607172", t2),
+		rec("张三", "3", "202607181", t3),
+	})
+
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/notify", strings.NewReader(`{"group_id":123456}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+	}
+	var sent struct {
+		GroupID int64 `json:"group_id"`
+		Message []struct {
+			Type string            `json:"type"`
+			Data map[string]string `json:"data"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal(gotBody, &sent); err != nil {
+		t.Fatalf("unmarshal napcat body: %v", err)
+	}
+	if sent.GroupID != 123456 {
+		t.Fatalf("napcat group_id = %d, want 123456", sent.GroupID)
+	}
+	text := sent.Message[0].Data["text"]
+	for _, want := range []string{"【集团检查】", "最新批次：202607181", "未变化（1 人）", "张三（次数 3，连续 2 批未变）"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("message %q should contain %q", text, want)
+		}
+	}
+	var resp struct {
+		Code int `json:"code"`
+		Data struct {
+			Unchanged int `json:"unchanged"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal resp: %v", err)
+	}
+	if resp.Code != 0 || resp.Data.Unchanged != 1 {
+		t.Fatalf("resp = %s", w.Body.String())
+	}
+}
+
+func TestHandleNotifyRejectsBadGroupID(t *testing.T) {
+	r := newNotifyEngine(t, "http://127.0.0.1:1", nil)
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/notify", strings.NewReader(`{"group_id":0}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", w.Code)
+	}
+}
+
+func TestHandleNotifyWithoutNapcatConfig(t *testing.T) {
+	r := newNotifyEngine(t, "", nil)
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/notify", strings.NewReader(`{"group_id":123}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", w.Code)
+	}
+	if !strings.Contains(w.Body.String(), "未配置 napcat") {
+		t.Fatalf("body = %s", w.Body.String())
+	}
+}
