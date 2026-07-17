@@ -1,8 +1,10 @@
 package remote
 
 import (
+	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"qqsg-jt-check/internal/model"
 )
@@ -65,4 +67,35 @@ func (s *Store) UnchangedPeople() (string, []unchangedPerson) {
 		return people[i].Name < people[j].Name
 	})
 	return latestBatch, people
+}
+
+// maxNotifyRunes caps the message body; QQ rejects overly long messages.
+const maxNotifyRunes = 4000
+
+// buildNotifyMessage renders the group message for the given time, latest
+// batch and unchanged people (already sorted). Truncates past maxNotifyRunes,
+// appending the total count.
+func buildNotifyMessage(now time.Time, batchID string, people []unchangedPerson) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "【集团检查】%s\n", now.Format("2006-01-02 15:04"))
+	if batchID != "" {
+		fmt.Fprintf(&b, "最新批次：%s\n", batchID)
+	}
+	if len(people) == 0 {
+		b.WriteString("本批次无未变化人员")
+		return b.String()
+	}
+	fmt.Fprintf(&b, "未变化（%d 人）：", len(people))
+	used := len([]rune(b.String()))
+	for _, p := range people {
+		line := fmt.Sprintf("\n%s（次数 %s，连续 %d 批未变）", p.Name, p.Count, p.Streak)
+		n := len([]rune(line))
+		if used+n > maxNotifyRunes {
+			fmt.Fprintf(&b, "\n……等共 %d 人", len(people))
+			break
+		}
+		b.WriteString(line)
+		used += n
+	}
+	return b.String()
 }
