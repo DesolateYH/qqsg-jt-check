@@ -336,6 +336,13 @@
                 </div>
               </div>
             </div>
+            <div style="display:grid;grid-template-columns:1fr auto;gap:10px;align-items:end;margin-top:10px;">
+              <div class="form-group" style="margin-bottom:0;">
+                <label class="form-label">QQ 群号</label>
+                <input id="notifyGroupID" class="form-input" style="width:200px;" placeholder="例如 123456789" />
+              </div>
+              <button id="btnNotifyQQ" class="btn btn-primary">推送到QQ群</button>
+            </div>
             <div id="pushStatus" class="text-muted mt-sm"></div>
           </div>
         </div>
@@ -1127,6 +1134,42 @@ document.getElementById('btnPush').onclick = async () => {
   } catch (e) {
     setStatus('推送失败', 'error');
     document.getElementById('pushStatus').textContent = '推送失败: ' + e.message;
+  }
+};
+
+document.getElementById('notifyGroupID').value = localStorage.getItem('notifyGroupID') || '';
+
+document.getElementById('btnNotifyQQ').onclick = async () => {
+  const url = document.getElementById('pushURL').value.trim();
+  const apiKey = document.getElementById('pushAPIKey').value.trim();
+  const groupRaw = document.getElementById('notifyGroupID').value.trim();
+  if (!url) { setStatus('请输入推送地址', 'error'); return; }
+  if (!/^\d+$/.test(groupRaw) || Number(groupRaw) <= 0) {
+    setStatus('群号必须为正整数', 'error');
+    document.getElementById('pushStatus').textContent = '群号必须为正整数';
+    return;
+  }
+  localStorage.setItem('pushURL', url);
+  localStorage.setItem('pushAPIKey', apiKey);
+  localStorage.setItem('notifyGroupID', groupRaw);
+
+  setStatus('推送群消息中...', 'busy');
+  document.getElementById('pushStatus').textContent = '同步数据并推送群消息...';
+  try {
+    const json = await apiJSON('/api/notify', {
+      method: 'POST',
+      body: JSON.stringify({ url, api_key: apiKey, group_id: Number(groupRaw) })
+    });
+    if (json.code !== 0) {
+      setStatus('群消息推送失败', 'error');
+      document.getElementById('pushStatus').textContent = '群消息推送失败: ' + json.msg;
+      return;
+    }
+    setStatus('群消息推送成功');
+    document.getElementById('pushStatus').textContent = `已推送到群 ${groupRaw}（未变化 ${json.data.unchanged} 人）`;
+  } catch (e) {
+    setStatus('群消息推送失败', 'error');
+    document.getElementById('pushStatus').textContent = '群消息推送失败: ' + e.message;
   }
 };
 
