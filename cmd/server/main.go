@@ -21,9 +21,12 @@ func main() {
 
 	apiKey := strings.TrimSpace(os.Getenv("API_KEY"))
 
+	napcatURL := strings.TrimSpace(os.Getenv("NAPCAT_URL"))
+	napcatToken := strings.TrimSpace(os.Getenv("NAPCAT_TOKEN"))
+
 	log.Printf("starting remote server on :%s (data=%s)", port, dataPath)
 
-	srv := remote.NewServer(dataPath, port, apiKey)
+	srv := remote.NewServer(dataPath, port, apiKey, napcatURL, napcatToken)
 	if err := srv.Run(); err != nil {
 		log.Fatalf("server error: %v", err)
 	}

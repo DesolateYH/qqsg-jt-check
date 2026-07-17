@@ -2,8 +2,12 @@ package remote
 
 import (
 	"net/http"
+	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
+
+	"qqsg-jt-check/internal/napcat"
 )
 
 // Server is the remote query server.
@@ -11,15 +15,21 @@ type Server struct {
 	store  *Store
 	port   string
 	apiKey string
+	napcat *napcat.Client
 }
 
-// NewServer creates a Server backed by the given data file path.
-func NewServer(dataPath, port, apiKey string) *Server {
-	return &Server{
+// NewServer creates a Server backed by the given data file path. napcatURL
+// may be empty, which disables the /api/notify endpoint.
+func NewServer(dataPath, port, apiKey, napcatURL, napcatToken string) *Server {
+	s := &Server{
 		store:  NewStore(dataPath),
 		port:   port,
 		apiKey: apiKey,
 	}
+	if strings.TrimSpace(napcatURL) != "" {
+		s.napcat = napcat.New(strings.TrimSpace(napcatURL), strings.TrimSpace(napcatToken), 10*time.Second)
+	}
+	return s
 }
 
 // Run loads persisted data and starts the HTTP server.
@@ -47,6 +57,7 @@ func (s *Server) Run() error {
 	api := router.Group("/api")
 	{
 		api.POST("/push", s.handlePush)
+		api.POST("/notify", s.handleNotify)
 		api.GET("/people", s.handleListPeople)
 		api.GET("/people/:name", s.handlePersonDetail)
 		api.GET("/search", s.handleSearch)
