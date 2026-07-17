@@ -1,10 +1,16 @@
 package remote
 
 import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gin-gonic/gin"
 
 	"qqsg-jt-check/internal/model"
 )
@@ -117,5 +123,101 @@ func TestBuildNotifyMessageTruncates(t *testing.T) {
 	}
 	if !strings.Contains(msg, "……等共 300 人") {
 		t.Fatalf("truncated message should mention total, got tail: %s", msg[len(msg)-90:])
+	}
+}
+
+func newNotifyEngine(t *testing.T, napcatURL string, records []model.Record) *gin.Engine {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	s := NewServer(filepath.Join(t.TempDir(), "remote.json"), "0", "", napcatURL, "")
+	if err := s.store.Load(); err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if err := s.store.ReplaceAll(model.PersistedData{Records: records}); err != nil {
+		t.Fatalf("replace: %v", err)
+	}
+	r := gin.New()
+	r.POST("/api/notify", s.handleNotify)
+	return r
+}
+
+func TestHandleNotifySendsToNapcat(t *testing.T) {
+	var gotBody []byte
+	napcatSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotBody, _ = io.ReadAll(r.Body)
+		_, _ = w.Write([]byte(`{"status":"ok","retcode":0}`))
+	}))
+	defer napcatSrv.Close()
+
+	t2 := time.Date(2026, 7, 17, 11, 0, 0, 0, time.UTC)
+	t3 := time.Date(2026, 7, 18, 10, 0, 0, 0, time.UTC)
+	r := newNotifyEngine(t, napcatSrv.URL, []model.Record{
+		rec("张三", "3", "202607172", t2),
+		rec("张三", "3", "202607181", t3),
+	})
+
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/notify", strings.NewReader(`{"group_id":123456}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+	}
+	var sent struct {
+		GroupID int64 `json:"group_id"`
+		Message []struct {
+			Type string            `json:"type"`
+			Data map[string]string `json:"data"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal(gotBody, &sent); err != nil {
+		t.Fatalf("unmarshal napcat body: %v", err)
+	}
+	if sent.GroupID != 123456 {
+		t.Fatalf("napcat group_id = %d, want 123456", sent.GroupID)
+	}
+	text := sent.Message[0].Data["text"]
+	for _, want := range []string{"【集团检查】", "最新批次：202607181", "未变化（1 人）", "张三（次数 3，连续 2 批未变）"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("message %q should contain %q", text, want)
+		}
+	}
+	var resp struct {
+		Code int `json:"code"`
+		Data struct {
+			Unchanged int `json:"unchanged"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal resp: %v", err)
+	}
+	if resp.Code != 0 || resp.Data.Unchanged != 1 {
+		t.Fatalf("resp = %s", w.Body.String())
+	}
+}
+
+func TestHandleNotifyRejectsBadGroupID(t *testing.T) {
+	r := newNotifyEngine(t, "http://127.0.0.1:1", nil)
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/notify", strings.NewReader(`{"group_id":0}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", w.Code)
+	}
+}
+
+func TestHandleNotifyWithoutNapcatConfig(t *testing.T) {
+	r := newNotifyEngine(t, "", nil)
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/notify", strings.NewReader(`{"group_id":123}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", w.Code)
+	}
+	if !strings.Contains(w.Body.String(), "未配置 napcat") {
+		t.Fatalf("body = %s", w.Body.String())
 	}
 }
