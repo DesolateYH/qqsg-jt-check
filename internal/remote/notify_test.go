@@ -67,11 +67,11 @@ func TestUnchangedPeople(t *testing.T) {
 	if len(people) != 2 {
 		t.Fatalf("people = %+v, want 2 entries", people)
 	}
-	// streak 降序：张三(3) 在前，钱七(2) 在后
-	if people[0].Name != "张三" || people[0].Count != "3" || people[0].Streak != 3 {
+	// streak 降序：张三（3 条相同记录 → 连续 2 次未变）在前，钱七（2 条 → 1 次）在后
+	if people[0].Name != "张三" || people[0].Count != "3" || people[0].Streak != 2 {
 		t.Fatalf("people[0] = %+v", people[0])
 	}
-	if people[1].Name != "钱七" || people[1].Count != "9" || people[1].Streak != 2 {
+	if people[1].Name != "钱七" || people[1].Count != "9" || people[1].Streak != 1 {
 		t.Fatalf("people[1] = %+v", people[1])
 	}
 }
@@ -90,11 +90,11 @@ func TestBuildNotifyMessage(t *testing.T) {
 		{Name: "张三", Count: "3", Streak: 4},
 		{Name: "李四", Count: "5", Streak: 2},
 	})
-	want := "【集团检查】2026-07-18 21:30\n" +
+	want := "【浪漫团福利检查】2026-07-18 21:30\n" +
 		"最新批次：202607181\n" +
 		"未变化（2 人）：\n" +
-		"张三（次数 3，连续 4 批未变）\n" +
-		"李四（次数 5，连续 2 批未变）"
+		"张三（当前次数 3，连续 4 天未做福利）\n" +
+		"李四（当前次数 5，连续 2 天未做福利）"
 	if msg != want {
 		t.Fatalf("msg =\n%s\nwant\n%s", msg, want)
 	}
@@ -103,7 +103,7 @@ func TestBuildNotifyMessage(t *testing.T) {
 func TestBuildNotifyMessageEmpty(t *testing.T) {
 	now := time.Date(2026, 7, 18, 21, 30, 0, 0, time.UTC)
 	msg := buildNotifyMessage(now, "202607181", nil)
-	want := "【集团检查】2026-07-18 21:30\n" +
+	want := "【浪漫团福利检查】2026-07-18 21:30\n" +
 		"最新批次：202607181\n" +
 		"本批次无未变化人员"
 	if msg != want {
@@ -178,7 +178,7 @@ func TestHandleNotifySendsToNapcat(t *testing.T) {
 		t.Fatalf("napcat group_id = %d, want 123456", sent.GroupID)
 	}
 	text := sent.Message[0].Data["text"]
-	for _, want := range []string{"【集团检查】", "最新批次：202607181", "未变化（1 人）", "张三（次数 3，连续 2 批未变）"} {
+	for _, want := range []string{"【浪漫团福利检查】", "最新批次：202607181", "未变化（1 人）", "张三（当前次数 3，连续 1 天未做福利）"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("message %q should contain %q", text, want)
 		}
