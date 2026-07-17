@@ -4,19 +4,17 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
 	"qqsg-jt-check/internal/model"
+	"qqsg-jt-check/internal/napcat"
 )
 
 func (s *Server) handlePush(c *gin.Context) {
-	if s.apiKey != "" {
-		key := strings.TrimSpace(c.GetHeader("X-API-Key"))
-		if key != s.apiKey {
-			fail(c, http.StatusUnauthorized, 4010, "invalid api key")
-			return
-		}
+	if !s.checkAPIKey(c) {
+		return
 	}
 
 	var data model.PersistedData
@@ -83,6 +81,49 @@ func (s *Server) handleSearch(c *gin.Context) {
 
 func (s *Server) handleHealth(c *gin.Context) {
 	ok(c, gin.H{"status": "ok"})
+}
+
+// checkAPIKey validates the X-API-Key header when the server has one
+// configured. On failure it writes a 401 response and returns false.
+func (s *Server) checkAPIKey(c *gin.Context) bool {
+	if s.apiKey == "" {
+		return true
+	}
+	if strings.TrimSpace(c.GetHeader("X-API-Key")) != s.apiKey {
+		fail(c, http.StatusUnauthorized, 4010, "invalid api key")
+		return false
+	}
+	return true
+}
+
+// beijing is the timezone used in notify messages; FixedZone avoids a
+// dependency on the server's tzdata.
+var beijing = time.FixedZone("CST", 8*3600)
+
+func (s *Server) handleNotify(c *gin.Context) {
+	if !s.checkAPIKey(c) {
+		return
+	}
+
+	var req struct {
+		GroupID int64 `json:"group_id"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil || req.GroupID <= 0 {
+		fail(c, http.StatusBadRequest, 4001, "group_id 必须为正整数")
+		return
+	}
+	if s.napcat == nil {
+		fail(c, http.StatusInternalServerError, 5002, "服务端未配置 napcat（需设置 NAPCAT_URL）")
+		return
+	}
+
+	batchID, people := s.store.UnchangedPeople()
+	msg := buildNotifyMessage(time.Now().In(beijing), batchID, people)
+	if err := s.napcat.SendGroupMsg(c.Request.Context(), req.GroupID, []napcat.Segment{napcat.TextSegment(msg)}); err != nil {
+		fail(c, http.StatusBadGateway, 5021, "发送群消息失败: "+err.Error())
+		return
+	}
+	ok(c, gin.H{"group_id": req.GroupID, "unchanged": len(people)})
 }
 
 // --- helpers ---

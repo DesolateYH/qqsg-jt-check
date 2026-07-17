@@ -1,0 +1,101 @@
+package remote
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"qqsg-jt-check/internal/model"
+)
+
+// unchangedPerson is one row of the group-notify message.
+type unchangedPerson struct {
+	Name   string
+	Count  string
+	Streak int
+}
+
+// UnchangedPeople returns the latest batch ID (the batch of the most recently
+// created record) and the people whose latest record is in that batch with a
+// count equal to their previous record's, sorted by streak desc then name asc.
+func (s *Store) UnchangedPeople() (string, []unchangedPerson) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if len(s.records) == 0 {
+		return "", nil
+	}
+
+	grouped := make(map[string][]model.Record, 256)
+	latestBatch := s.records[0].BatchID
+	latestAt := s.records[0].CreatedAt
+	for i := range s.records {
+		r := s.records[i]
+		grouped[r.Name] = append(grouped[r.Name], r)
+		if r.CreatedAt.After(latestAt) {
+			latestAt = r.CreatedAt
+			latestBatch = r.BatchID
+		}
+	}
+
+	var people []unchangedPerson
+	for name, records := range grouped {
+		sort.SliceStable(records, func(i, j int) bool {
+			return records[i].CreatedAt.After(records[j].CreatedAt)
+		})
+		latest := records[0]
+		if latest.BatchID != latestBatch || len(records) < 2 {
+			continue
+		}
+		current := strings.TrimSpace(latest.OCRText)
+		previous := strings.TrimSpace(records[1].OCRText)
+		if previous == "" || current != previous {
+			continue
+		}
+		people = append(people, unchangedPerson{
+			Name:   name,
+			Count:  current,
+			Streak: model.CalcUnchangedStreak(records),
+		})
+	}
+
+	sort.SliceStable(people, func(i, j int) bool {
+		if people[i].Streak != people[j].Streak {
+			return people[i].Streak > people[j].Streak
+		}
+		return people[i].Name < people[j].Name
+	})
+	return latestBatch, people
+}
+
+// maxNotifyRunes caps the message body; QQ rejects overly long messages.
+const maxNotifyRunes = 4000
+
+// buildNotifyMessage renders the group message for the given time, latest
+// batch and unchanged people (already sorted). Truncates past maxNotifyRunes,
+// appending the total count.
+func buildNotifyMessage(now time.Time, batchID string, people []unchangedPerson) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "【集团检查】%s\n", now.Format("2006-01-02 15:04"))
+	if batchID != "" {
+		fmt.Fprintf(&b, "最新批次：%s\n", batchID)
+	}
+	if len(people) == 0 {
+		b.WriteString("本批次无未变化人员")
+		return b.String()
+	}
+	fmt.Fprintf(&b, "未变化（%d 人）：", len(people))
+	used := len([]rune(b.String()))
+	for _, p := range people {
+		line := fmt.Sprintf("\n%s（次数 %s，连续 %d 批未变）", p.Name, p.Count, p.Streak)
+		n := len([]rune(line))
+		if used+n > maxNotifyRunes {
+			fmt.Fprintf(&b, "\n……等共 %d 人", len(people))
+			break
+		}
+		b.WriteString(line)
+		used += n
+	}
+	return b.String()
+}
