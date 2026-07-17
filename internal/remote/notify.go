@@ -9,7 +9,9 @@ import (
 	"qqsg-jt-check/internal/model"
 )
 
-// unchangedPerson is one row of the group-notify message.
+// unchangedPerson is one row of the group-notify message. Streak counts
+// batch-to-batch comparisons without change (identical records minus one),
+// so two identical batches mean Streak 1.
 type unchangedPerson struct {
 	Name   string
 	Count  string
@@ -56,7 +58,7 @@ func (s *Store) UnchangedPeople() (string, []unchangedPerson) {
 		people = append(people, unchangedPerson{
 			Name:   name,
 			Count:  current,
-			Streak: model.CalcUnchangedStreak(records),
+			Streak: model.CalcUnchangedStreak(records) - 1,
 		})
 	}
 
@@ -77,7 +79,7 @@ const maxNotifyRunes = 4000
 // appending the total count.
 func buildNotifyMessage(now time.Time, batchID string, people []unchangedPerson) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "【集团检查】%s\n", now.Format("2006-01-02 15:04"))
+	fmt.Fprintf(&b, "【浪漫团福利检查】%s\n", now.Format("2006-01-02 15:04"))
 	if batchID != "" {
 		fmt.Fprintf(&b, "最新批次：%s\n", batchID)
 	}
@@ -88,7 +90,7 @@ func buildNotifyMessage(now time.Time, batchID string, people []unchangedPerson)
 	fmt.Fprintf(&b, "未变化（%d 人）：", len(people))
 	used := len([]rune(b.String()))
 	for _, p := range people {
-		line := fmt.Sprintf("\n%s（次数 %s，连续 %d 批未变）", p.Name, p.Count, p.Streak)
+		line := fmt.Sprintf("\n%s（当前次数 %s，连续 %d 天未做福利）", p.Name, p.Count, p.Streak)
 		n := len([]rune(line))
 		if used+n > maxNotifyRunes {
 			fmt.Fprintf(&b, "\n……等共 %d 人", len(people))
