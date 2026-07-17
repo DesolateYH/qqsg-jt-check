@@ -139,6 +139,7 @@ func (a *App) mountAPI(r *gin.Engine) {
 		api.POST("/records/batch/reset", a.handleBatchReset)
 		api.POST("/records/batch/export", a.handleBatchExport)
 		api.POST("/push", a.handleManualPush)
+		api.POST("/notify", a.handleNotifyQQ)
 		api.GET("/gallery", a.handleGallery)
 		api.GET("/image", a.handleServeImage)
 		api.POST("/image/delete", a.handleDeleteImages)
