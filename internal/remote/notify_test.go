@@ -58,21 +58,28 @@ func TestUnchangedPeople(t *testing.T) {
 		// 钱七：最新批与上一批相同 → 未变化，streak 2
 		rec("钱七", "9 ", "202607172", t2),
 		rec("钱七", " 9", "202607181", t3),
+		// 孙八：6 月有一次未变（不计入本月），7 月一次 → MonthCount 1，streak 2
+		rec("孙八", "5", "202606291", time.Date(2026, 6, 29, 10, 0, 0, 0, time.UTC)),
+		rec("孙八", "5", "202606301", time.Date(2026, 6, 30, 10, 0, 0, 0, time.UTC)),
+		rec("孙八", "5", "202607181", t3),
 	})
 
 	batchID, people := s.UnchangedPeople()
 	if batchID != "202607181" {
 		t.Fatalf("batchID = %q, want 202607181", batchID)
 	}
-	if len(people) != 2 {
-		t.Fatalf("people = %+v, want 2 entries", people)
+	if len(people) != 3 {
+		t.Fatalf("people = %+v, want 3 entries", people)
 	}
-	// streak 降序：张三（3 条相同记录 → 连续 2 次未变）在前，钱七（2 条 → 1 次）在后
-	if people[0].Name != "张三" || people[0].Count != "3" || people[0].Streak != 2 {
+	// streak 降序，同 streak 按名字升序：孙八/张三 均为 2（孙 < 张），钱七 1 最后
+	if people[0].Name != "孙八" || people[0].Count != "5" || people[0].Streak != 2 || people[0].MonthCount != 1 {
 		t.Fatalf("people[0] = %+v", people[0])
 	}
-	if people[1].Name != "钱七" || people[1].Count != "9" || people[1].Streak != 1 {
+	if people[1].Name != "张三" || people[1].Count != "3" || people[1].Streak != 2 || people[1].MonthCount != 2 {
 		t.Fatalf("people[1] = %+v", people[1])
+	}
+	if people[2].Name != "钱七" || people[2].Count != "9" || people[2].Streak != 1 || people[2].MonthCount != 1 {
+		t.Fatalf("people[2] = %+v", people[2])
 	}
 }
 
@@ -87,14 +94,14 @@ func TestUnchangedPeopleEmptyStore(t *testing.T) {
 func TestBuildNotifyMessage(t *testing.T) {
 	now := time.Date(2026, 7, 18, 21, 30, 0, 0, time.UTC)
 	msg := buildNotifyMessage(now, "202607181", []unchangedPerson{
-		{Name: "张三", Count: "3", Streak: 4},
-		{Name: "李四", Count: "5", Streak: 2},
+		{Name: "张三", Count: "3", Streak: 4, MonthCount: 6},
+		{Name: "李四", Count: "5", Streak: 2, MonthCount: 3},
 	})
 	want := "【浪漫团福利检查】2026-07-18 21:30\n" +
 		"最新批次：202607181\n" +
 		"未变化（2 人）：\n" +
-		"张三（当前次数 3，连续 4 天未做福利）\n" +
-		"李四（当前次数 5，连续 2 天未做福利）\n" +
+		"张三（当前次数 3，连续 4 天未做福利，本月第 6 次）\n" +
+		"李四（当前次数 5，连续 2 天未做福利，本月第 3 次）\n" +
 		"\n【军团频道通知】\n" +
 		"/C20公布一下今天没做福利的名单，张三，李四。"
 	if msg != want {
@@ -233,7 +240,7 @@ func TestHandleNotifySendsToNapcat(t *testing.T) {
 		t.Fatalf("napcat group_id = %d, want 123456", sent.GroupID)
 	}
 	text := sent.Message[0].Data["text"]
-	for _, want := range []string{"【浪漫团福利检查】", "最新批次：202607181", "未变化（1 人）", "张三（当前次数 3，连续 1 天未做福利）"} {
+	for _, want := range []string{"【浪漫团福利检查】", "最新批次：202607181", "未变化（1 人）", "张三（当前次数 3，连续 1 天未做福利，本月第 1 次）"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("message %q should contain %q", text, want)
 		}
