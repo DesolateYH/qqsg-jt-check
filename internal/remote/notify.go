@@ -11,11 +11,14 @@ import (
 
 // unchangedPerson is one row of the group-notify message. Streak counts
 // batch-to-batch comparisons without change (identical records minus one),
-// so two identical batches mean Streak 1.
+// so two identical batches mean Streak 1. MonthCount counts such unchanged
+// comparisons whose newer record falls in the latest record's month, so a
+// cross-month comparison is attributed to the newer batch's month.
 type unchangedPerson struct {
-	Name   string
-	Count  string
-	Streak int
+	Name       string
+	Count      string
+	Streak     int
+	MonthCount int
 }
 
 // UnchangedPeople returns the latest batch ID (the batch of the most recently
@@ -56,9 +59,10 @@ func (s *Store) UnchangedPeople() (string, []unchangedPerson) {
 			continue
 		}
 		people = append(people, unchangedPerson{
-			Name:   name,
-			Count:  current,
-			Streak: model.CalcUnchangedStreak(records) - 1,
+			Name:       name,
+			Count:      current,
+			Streak:     model.CalcUnchangedStreak(records) - 1,
+			MonthCount: calcMonthUnchanged(records),
 		})
 	}
 
@@ -69,6 +73,28 @@ func (s *Store) UnchangedPeople() (string, []unchangedPerson) {
 		return people[i].Name < people[j].Name
 	})
 	return latestBatch, people
+}
+
+// calcMonthUnchanged counts, over records sorted newest-first, the adjacent
+// pairs with identical counts whose newer record falls in the same month as
+// the person's latest record.
+func calcMonthUnchanged(records []model.Record) int {
+	if len(records) < 2 {
+		return 0
+	}
+	latest := records[0].CreatedAt.In(beijing)
+	year, month := latest.Year(), latest.Month()
+	count := 0
+	for i := 0; i+1 < len(records); i++ {
+		newer := records[i].CreatedAt.In(beijing)
+		if newer.Year() != year || newer.Month() != month {
+			break
+		}
+		if strings.TrimSpace(records[i].OCRText) == strings.TrimSpace(records[i+1].OCRText) {
+			count++
+		}
+	}
+	return count
 }
 
 // maxNotifyRunes caps the message body; QQ rejects overly long messages.
@@ -90,7 +116,7 @@ func buildNotifyMessage(now time.Time, batchID string, people []unchangedPerson)
 	fmt.Fprintf(&b, "未变化（%d 人）：", len(people))
 	used := len([]rune(b.String()))
 	for _, p := range people {
-		line := fmt.Sprintf("\n%s（当前次数 %s，连续 %d 天未做福利）", p.Name, p.Count, p.Streak)
+		line := fmt.Sprintf("\n%s（当前次数 %s，连续 %d 天未做福利，本月第 %d 次）", p.Name, p.Count, p.Streak, p.MonthCount)
 		n := len([]rune(line))
 		if used+n > maxNotifyRunes {
 			fmt.Fprintf(&b, "\n……等共 %d 人", len(people))
