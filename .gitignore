@@ -33,3 +33,6 @@ data/settings.json
 
 # Git worktrees
 .worktrees/
+
+# Deploy script (contains napcat token)
+deploy/deploy-server.sh
