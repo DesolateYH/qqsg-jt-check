@@ -2,6 +2,7 @@ package remote
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -74,5 +75,47 @@ func TestUnchangedPeopleEmptyStore(t *testing.T) {
 	batchID, people := s.UnchangedPeople()
 	if batchID != "" || len(people) != 0 {
 		t.Fatalf("got (%q, %+v), want empty", batchID, people)
+	}
+}
+
+func TestBuildNotifyMessage(t *testing.T) {
+	now := time.Date(2026, 7, 18, 21, 30, 0, 0, time.UTC)
+	msg := buildNotifyMessage(now, "202607181", []unchangedPerson{
+		{Name: "张三", Count: "3", Streak: 4},
+		{Name: "李四", Count: "5", Streak: 2},
+	})
+	want := "【集团检查】2026-07-18 21:30\n" +
+		"最新批次：202607181\n" +
+		"未变化（2 人）：\n" +
+		"张三（次数 3，连续 4 批未变）\n" +
+		"李四（次数 5，连续 2 批未变）"
+	if msg != want {
+		t.Fatalf("msg =\n%s\nwant\n%s", msg, want)
+	}
+}
+
+func TestBuildNotifyMessageEmpty(t *testing.T) {
+	now := time.Date(2026, 7, 18, 21, 30, 0, 0, time.UTC)
+	msg := buildNotifyMessage(now, "202607181", nil)
+	want := "【集团检查】2026-07-18 21:30\n" +
+		"最新批次：202607181\n" +
+		"本批次无未变化人员"
+	if msg != want {
+		t.Fatalf("msg =\n%s\nwant\n%s", msg, want)
+	}
+}
+
+func TestBuildNotifyMessageTruncates(t *testing.T) {
+	now := time.Date(2026, 7, 18, 21, 30, 0, 0, time.UTC)
+	people := make([]unchangedPerson, 300)
+	for i := range people {
+		people[i] = unchangedPerson{Name: "很长很长的游戏角色名字", Count: "12", Streak: 3}
+	}
+	msg := buildNotifyMessage(now, "202607181", people)
+	if got := len([]rune(msg)); got > 4000+30 {
+		t.Fatalf("message rune length = %d, want <= ~4000", got)
+	}
+	if !strings.Contains(msg, "……等共 300 人") {
+		t.Fatalf("truncated message should mention total, got tail: %s", msg[len(msg)-90:])
 	}
 }
