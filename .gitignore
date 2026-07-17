@@ -30,3 +30,6 @@ __pycache__/
 data/uploads/
 data/screenshots/
 data/settings.json
+
+# Git worktrees
+.worktrees/
