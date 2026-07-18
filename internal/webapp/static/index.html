@@ -104,6 +104,7 @@
     .data-table tbody tr:hover { background: #f0f5ff; }
     .data-table tbody tr:nth-child(even) { background: #fafbfc; }
     .data-table tbody tr:nth-child(even):hover { background: #f0f5ff; }
+    .data-table .total-row td { border-top: 2px solid #e8ecf1; background: #f8f9fb; font-weight: 600; color: #2d3a4a; }
     .sort-icon { font-size: 11px; margin-left: 4px; color: #4c8bf5; }
     .name-link { color: #4c8bf5; cursor: pointer; font-weight: 500; text-decoration: none; border: none; background: none; font-size: 13px; padding: 0; user-select: text; }
     .name-link:hover { text-decoration: underline; }
@@ -702,6 +703,16 @@ function renderPeople(items) {
     `;
     tbody.appendChild(tr);
   });
+
+  // 底部合计行：当前列表（含筛选）所有人最新日期次数之和，非数字值跳过
+  const total = items.reduce((sum, row) => {
+    const n = Number((row.current_batch || '').trim());
+    return Number.isFinite(n) && (row.current_batch || '').trim() !== '' ? sum + n : sum;
+  }, 0);
+  const totalTr = document.createElement('tr');
+  totalTr.className = 'total-row';
+  totalTr.innerHTML = `<td></td><td>总次数</td><td>${total}</td><td colspan="6"></td>`;
+  tbody.appendChild(totalTr);
 }
 
 /* === Selection & Copy === */
