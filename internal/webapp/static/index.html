@@ -105,7 +105,7 @@
     .data-table tbody tr:nth-child(even) { background: #fafbfc; }
     .data-table tbody tr:nth-child(even):hover { background: #f0f5ff; }
     .sort-icon { font-size: 11px; margin-left: 4px; color: #4c8bf5; }
-    .name-link { color: #4c8bf5; cursor: pointer; font-weight: 500; text-decoration: none; border: none; background: none; font-size: 13px; padding: 0; }
+    .name-link { color: #4c8bf5; cursor: pointer; font-weight: 500; text-decoration: none; border: none; background: none; font-size: 13px; padding: 0; user-select: text; }
     .name-link:hover { text-decoration: underline; }
 
     /* === Badges === */
@@ -864,6 +864,8 @@ window.addEventListener('mouseup', e => {
 
 /* === Detail Modal === */
 function openDetail(encodedName, displayName) {
+  // 正在拖选文字（如复制角色名）时不弹详情
+  if (window.getSelection && window.getSelection().toString()) return;
   currentDetailEncoded = encodedName;
   currentDetailDisplayName = displayName;
   loadCurrentDetail();
@@ -1109,6 +1111,13 @@ addModal.addEventListener('click', e => { if (e.target === addModal) closeAdd();
 /* === Push === */
 document.getElementById('pushURL').value = localStorage.getItem('pushURL') || '';
 document.getElementById('pushAPIKey').value = localStorage.getItem('pushAPIKey') || '';
+
+// 填写即保存，无需点击推送按钮
+['pushURL', 'pushAPIKey', 'notifyGroupID'].forEach(id => {
+  document.getElementById(id).addEventListener('input', e => {
+    localStorage.setItem(id, e.target.value.trim());
+  });
+});
 
 document.getElementById('btnPush').onclick = async () => {
   const url = document.getElementById('pushURL').value.trim();
