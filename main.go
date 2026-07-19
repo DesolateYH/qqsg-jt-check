@@ -1,8 +1,6 @@
 package main
 
 import (
-	"bytes"
-	"encoding/csv"
 	"errors"
 	"fmt"
 	"image"
@@ -15,7 +13,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"qqsg-jt-check/internal/ocr"
 	"qqsg-jt-check/internal/webapp"
 	"regexp"
 	"sort"
@@ -197,74 +194,25 @@ func main() {
 }
 
 func captureLegacyForWeb() (webapp.LegacyCaptureResult, error) {
-	webapp.AddUILog("旧版流程开始，准备清理历史OCR结果")
-	if err := os.Remove("ocr_result.csv"); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return webapp.LegacyCaptureResult{}, err
-	}
-
+	webapp.AddUILog("滚动截图采集开始")
 	webapp.AddUILog("开始模板识别")
 	if err := calibrate(); err != nil {
 		return webapp.LegacyCaptureResult{}, err
 	}
 	webapp.AddUILog("模板识别完成，开始滚动截图")
-	runAutomation()
-
-	webapp.AddUILog("开始读取OCR结果文件")
-	rows, err := readLegacyOCRRows("ocr_result.csv")
+	path, recogImg, err := runAutomation()
 	if err != nil {
 		return webapp.LegacyCaptureResult{}, err
 	}
-	webapp.AddUILog("OCR结果读取完成，共 %d 行", len(rows))
-
-	wd, err := os.Getwd()
-	if err != nil {
-		return webapp.LegacyCaptureResult{}, err
+	absPath := path
+	if wd, werr := os.Getwd(); werr == nil {
+		absPath = filepath.Join(wd, path)
 	}
-	outputFileName := filepath.Join(wd, time.Now().Format("20060102")+".png")
-	webapp.AddUILog("截图流程完成，图片路径：%s", outputFileName)
+	webapp.AddUILog("截图流程完成，图片路径：%s", absPath)
 	return webapp.LegacyCaptureResult{
-		ScreenshotPath: outputFileName,
-		Rows:           rows,
+		ScreenshotPath: absPath,
+		Image:          recogImg,
 	}, nil
-}
-
-func readLegacyOCRRows(csvPath string) ([]webapp.LegacyRow, error) {
-	f, err := os.Open(csvPath)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-
-	reader := csv.NewReader(f)
-	records, err := reader.ReadAll()
-	if err != nil {
-		return nil, err
-	}
-	rows := make([]webapp.LegacyRow, 0, len(records))
-	for i, rec := range records {
-		if len(rec) < 2 {
-			continue
-		}
-		name := strings.TrimPrefix(strings.TrimSpace(rec[0]), "\uFEFF")
-		number := strings.TrimSpace(rec[1])
-		if i == 0 && strings.EqualFold(name, "name") {
-			continue
-		}
-		if name == "" {
-			continue
-		}
-
-		// Apply the same noise filters as performOCR
-		if isNoiseRow(name, number) {
-			continue
-		}
-
-		rows = append(rows, webapp.LegacyRow{
-			Name:   name,
-			Number: number,
-		})
-	}
-	return rows, nil
 }
 
 func stopOCRServer() {
@@ -456,7 +404,12 @@ func waitStartClick() {
 	webapp.AddUILog("已接收到左键点击，准备滚动截图")
 }
 
-func runAutomation() {
+// runAutomation scrolls and captures the roster, stitches it into one long
+// image, saves that image to disk, and returns (savedPath, recognitionImage,
+// error). It performs no OCR itself — the caller feeds recognitionImage to the
+// engine-aware recognizeAndStore. recognitionImage is the left column crop
+// (see cropLeftColumn), matching what the retired performOCR used to OCR.
+func runAutomation() (string, image.Image, error) {
 	fmt.Println("\n--- Starting Long Screenshot Capture ---")
 	fmt.Println("The program will now scroll and capture. Press 'Ctrl+C' to stop manually if needed.")
 	webapp.AddUILog("滚动截图开始")
@@ -512,7 +465,7 @@ func runAutomation() {
 	if len(imagesList) == 0 {
 		fmt.Println("No images captured.")
 		webapp.AddUILog("未捕获到任何截图")
-		return
+		return "", nil, fmt.Errorf("未捕获到任何截图")
 	}
 
 	longImg := stitchSmart(imagesList)
@@ -529,22 +482,35 @@ func runAutomation() {
 	if err != nil {
 		log.Printf("Error creating image file: %v", err)
 		webapp.AddUILog("创建长图文件失败：%v", err)
-		return
+		return "", nil, fmt.Errorf("创建长图文件失败: %w", err)
 	}
 	defer outFile.Close()
 
 	if err := png.Encode(outFile, longImg); err != nil {
 		log.Printf("Error encoding PNG: %v", err)
 		webapp.AddUILog("写入长图失败：%v", err)
-		return
+		return "", nil, fmt.Errorf("写入长图失败: %w", err)
 	}
 
 	fmt.Printf("Saved long screenshot to %s\n", outputFileName)
 	webapp.AddUILog("长图保存成功：%s", outputFileName)
 
-	// Perform OCR on the left part of the stitched image
-	webapp.AddUILog("开始执行旧版OCR识别")
-	performOCR(longImg, col1Width)
+	recogImg := cropLeftColumn(longImg, col1Width)
+	return outputFileName, recogImg, nil
+}
+
+// cropLeftColumn returns the first-column region of the stitched long image
+// (plus 150px right padding to cover the number column), which is what gets
+// recognized. It reproduces the crop the retired performOCR fed to the OCR.
+func cropLeftColumn(img image.Image, col1Width int) image.Image {
+	b := img.Bounds()
+	cropWidth := col1Width + 150
+	if cropWidth > b.Dx() {
+		cropWidth = b.Dx()
+	}
+	leftImg := image.NewRGBA(image.Rect(0, 0, cropWidth, b.Dy()))
+	draw.Draw(leftImg, leftImg.Bounds(), img, b.Min, draw.Src)
+	return leftImg
 }
 
 // captureStablePage captures the table area, re-capturing until two
@@ -980,241 +946,6 @@ func diffUint32(a, b uint32) uint32 {
 	return b - a
 }
 
-func performOCR(img image.Image, width int) {
-	fmt.Println("\n--- Starting OCR on Left Section ---")
-	webapp.AddUILog("旧版OCR开始处理拼接长图")
-
-	b := img.Bounds()
-	// Crop the left part (0 to width)
-	// We add extra padding (e.g. 150px) to ensure we capture the number column on the right,
-	// which might be slightly outside the calibrated 'col1Width' (which ends at 'Job' icon).
-	cropWidth := width + 150
-	if cropWidth > b.Dx() {
-		cropWidth = b.Dx()
-	}
-
-	leftImg := image.NewRGBA(image.Rect(0, 0, cropWidth, b.Dy()))
-	draw.Draw(leftImg, leftImg.Bounds(), img, b.Min, draw.Src)
-
-	// DEBUG: Save the cropped image to disk
-	debugFile, _ := os.Create("debug_ocr_input.png")
-	png.Encode(debugFile, leftImg)
-	debugFile.Close()
-
-	// CRITICAL FIX: splitX should be based on the ORIGINAL col1Width, not the expanded cropWidth.
-	// The Name ends around 'width', and Number starts after it.
-	// So we can say anything beyond 80% of original width might be number territory?
-	// Or use a slightly safer margin.
-	splitX := float64(width) * 0.8
-	log.Printf("OCR Split Configuration: Original Width=%d, Crop Width=%d, SplitX=%.2f", width, cropWidth, splitX)
-
-	// Update width for next processing steps if needed, but splitX is already set
-	width = cropWidth
-
-	// Encode image to memory for sending
-	var imgBuf bytes.Buffer
-	if err := png.Encode(&imgBuf, leftImg); err != nil {
-		log.Printf("OCR: Error encoding image to buffer: %v", err)
-		webapp.AddUILog("旧版OCR编码图片失败：%v", err)
-		return
-	}
-
-	// Create OCR client
-	client := ocr.NewOCRClient("http://127.0.0.1:8000/ocr")
-	fmt.Println("Sending image to OCR server...")
-
-	// Ensure server is running
-	if err := ensureOCRServer(); err != nil {
-		log.Printf("OCR: Warning: Could not verify/start OCR server: %v", err)
-		webapp.AddUILog("OCR服务检查告警：%v", err)
-	}
-
-	response, err := client.Recognize(imgBuf.Bytes())
-	if err != nil {
-		// The service may have died mid-request; restart and retry once.
-		webapp.AddUILog("调用OCR服务失败：%v，正在重启OCR服务后重试...", err)
-		if ensureErr := ensureOCRServer(); ensureErr == nil {
-			response, err = client.Recognize(imgBuf.Bytes())
-		}
-	}
-	if err != nil {
-		log.Printf("OCR: Error calling OCR server: %v", err)
-		log.Println("Make sure the python ocr_server.py is running (use start_ocr.bat).")
-		webapp.AddUILog("调用OCR服务失败：%v", err)
-		return
-	}
-
-	fmt.Println("OCR Request successful. Parsing results...")
-
-	if response.Status != "success" {
-		log.Printf("OCR Server returned error: %s", response.Message)
-		webapp.AddUILog("OCR服务返回失败：%s", response.Message)
-		return
-	}
-
-	// Process data to extract Name and Number
-	// Logic: The OCR returns a list of text blocks with coordinates (box).
-	// We assume "Name" is on the left and "Number" is on the right within the column.
-	// Or they are just text lines.
-	// The user said: "每一列，是由左边的名字和右边的数字组成".
-	// Since we cropped only the first column (col1Width), we are looking at Name + Number pairs.
-	// They might be on the same line (y-coordinate close) or recognized as separate blocks.
-
-	var blocks []TextBlock
-	for _, item := range response.Data {
-		// Calculate center Y
-		if len(item.Box) < 4 {
-			continue
-		}
-		// Box is usually [[x1,y1], [x2,y2], [x3,y3], [x4,y4]]
-		// Center Y = (y1 + y3) / 2
-		// Center X = (x1 + x2) / 2
-		y1 := item.Box[0][1]
-		y3 := item.Box[2][1]
-		centerY := (y1 + y3) / 2
-
-		x1 := item.Box[0][0]
-		x3 := item.Box[2][0]
-		centerX := (x1 + x3) / 2
-
-		// Debug log
-		// fmt.Printf("Block: '%s' X:%.1f Y:%.1f SplitX:%.1f\n", item.Text, centerX, centerY, splitX)
-
-		blocks = append(blocks, TextBlock{
-			Text:    item.Text,
-			Box:     item.Box,
-			CenterY: centerY,
-			CenterX: centerX,
-		})
-	}
-
-	// Sort blocks by Y coordinate
-	sort.Slice(blocks, func(i, j int) bool {
-		return blocks[i].CenterY < blocks[j].CenterY
-	})
-
-	// Group blocks into lines
-	// If CenterY difference is small (e.g., < 10 pixels), consider them the same line.
-	type Row struct {
-		Name   string
-		Number string
-		Y      float64
-	}
-
-	var rows []Row
-
-	// Use position-based separation
-	// splitX is already calculated above (based on original width)
-	// Do NOT recalculate it based on cropWidth!
-
-	// Print slice info
-	fmt.Printf("DEBUG: Column Width=%d, CropWidth=%d, Split Line at X=%.1f\n", width, cropWidth, splitX)
-
-	lineThreshold := 10.0 // pixels (Reduced from 35.0 to 10.0 to prevent merging adjacent rows which are ~34px apart)
-
-	currentLineBlocks := []TextBlock{}
-	if len(blocks) > 0 {
-		currentLineBlocks = append(currentLineBlocks, blocks[0])
-	}
-
-	for i := 1; i < len(blocks); i++ {
-		prev := currentLineBlocks[0] // use the first one of current line as reference
-		curr := blocks[i]
-
-		if absFloat(curr.CenterY-prev.CenterY) < lineThreshold {
-			currentLineBlocks = append(currentLineBlocks, curr)
-		} else {
-			// Process completed line
-			rows = append(rows, processLine(currentLineBlocks, splitX))
-			// Start new line
-			currentLineBlocks = []TextBlock{curr}
-		}
-	}
-	// Process last line
-	if len(currentLineBlocks) > 0 {
-		rows = append(rows, processLine(currentLineBlocks, splitX))
-	}
-
-	// --- Merge Orphaned Rows ---
-	var mergedRows []Row
-	skipNext := false
-	for i := 0; i < len(rows); i++ {
-		if skipNext {
-			skipNext = false
-			continue
-		}
-		curr := rows[i]
-
-		// Check if current is orphaned Name and next is orphaned Number
-		if i < len(rows)-1 {
-			next := rows[i+1]
-			if curr.Name != "" && curr.Number == "" && next.Name == "" && next.Number != "" {
-				// Check vertical distance (allow up to 60px, approx 2-3 lines height just in case)
-				dist := absFloat(curr.Y - next.Y)
-				if dist < 60.0 {
-					curr.Number = next.Number
-					mergedRows = append(mergedRows, curr)
-					skipNext = true
-					fmt.Printf("Merged orphaned rows: '%s' + '%s' (Dist: %.1f)\n", curr.Name, next.Number, dist)
-					continue
-				}
-			}
-		}
-		mergedRows = append(mergedRows, curr)
-	}
-	rows = mergedRows
-	// ---------------------------
-
-	// Write to CSV
-	csvFile, err := os.Create("ocr_result.csv")
-	if err != nil {
-		log.Printf("OCR: Error creating CSV file: %v", err)
-		webapp.AddUILog("写入OCR结果失败：%v", err)
-		return
-	}
-	defer csvFile.Close()
-
-	// Add BOM for Excel UTF-8 compatibility
-	csvFile.Write([]byte{0xEF, 0xBB, 0xBF})
-
-	writer := csv.NewWriter(csvFile)
-	defer writer.Flush()
-
-	// Header
-	writer.Write([]string{"Name", "Number"})
-
-	count := 0
-	unnamed := 0
-	for _, r := range rows {
-		name := strings.TrimSpace(r.Name)
-		number := strings.TrimSpace(r.Number)
-
-		if isNoiseRow(name, number) {
-			if name != "" || number != "" {
-				log.Printf("OCR: dropping noise row: name=%q number=%q", name, number)
-			}
-			continue
-		}
-
-		// A row whose number was read but whose name was not is still a real
-		// player (e.g. a symbol-only name OCR cannot decode). Keep it visible
-		// under a placeholder instead of silently undercounting.
-		// The "(N)" form survives model.CleanName, which strips a bare
-		// trailing digit after Han characters as OCR tail noise.
-		if name == "" {
-			unnamed++
-			name = fmt.Sprintf("未识别(%d)", unnamed)
-			webapp.AddUILog("OCR：有一行名字未识别，记为 %s（数值 %s），请对照截图核对", name, number)
-		}
-
-		writer.Write([]string{name, number})
-		count++
-	}
-
-	fmt.Printf("OCR processing complete. Extracted %d rows to ocr_result.csv\n", count)
-	webapp.AddUILog("旧版OCR处理完成，提取 %d 行", count)
-}
-
 func startOCRServer() error {
 	// Check if port 8000 is open
 	conn, err := net.DialTimeout("tcp", "127.0.0.1:8000", 1*time.Second)
@@ -1250,189 +981,6 @@ func startOCRServer() error {
 	fmt.Println()
 	webapp.AddUILog("OCR服务启动超时")
 	return fmt.Errorf("timed out waiting for OCR server")
-}
-
-type TextBlock struct {
-	Text    string
-	Box     [][]float64
-	CenterY float64
-	CenterX float64
-}
-
-func processLine(blocks []TextBlock, splitX float64) struct {
-	Name   string
-	Number string
-	Y      float64
-} {
-	// Sort by X
-	sort.Slice(blocks, func(i, j int) bool {
-		return blocks[i].CenterX < blocks[j].CenterX
-	})
-
-	var nameParts []string
-	var numberParts []string
-
-	// Strategy 1: Gap Detection
-	// If there is a significant horizontal gap, split there.
-	splitIndex := -1
-	maxGap := 0.0
-
-	for i := 0; i < len(blocks)-1; i++ {
-		// Calculate gap between current block and next block
-		// Current Block Right Edge (approx max of x values)
-		currRight := blocks[i].Box[1][0]
-		if blocks[i].Box[2][0] > currRight {
-			currRight = blocks[i].Box[2][0]
-		}
-
-		// Next Block Left Edge (approx min of x values)
-		nextLeft := blocks[i+1].Box[0][0]
-		if blocks[i+1].Box[3][0] < nextLeft {
-			nextLeft = blocks[i+1].Box[3][0]
-		}
-
-		gap := nextLeft - currRight
-		if gap > 40.0 { // 40px threshold for column separation
-			if gap > maxGap {
-				maxGap = gap
-				splitIndex = i
-			}
-		}
-	}
-
-	if splitIndex != -1 {
-		// We found a split point
-		for i, b := range blocks {
-			if i <= splitIndex {
-				nameParts = append(nameParts, b.Text)
-			} else {
-				numberParts = append(numberParts, normalizeNumber(b.Text))
-			}
-		}
-	} else {
-		// Strategy 2: Fallback to SplitX and Heuristics
-		for _, b := range blocks {
-			if b.CenterX > splitX {
-				// Check if it really looks like a number (digits, dots, commas, dashes)
-				// If it contains CJK characters, it's likely part of a long name
-				if containsHan(b.Text) {
-					nameParts = append(nameParts, b.Text)
-				} else {
-					// Heuristic: Normalize common OCR errors for numbers
-					// e.g. "b" -> "6", "O" -> "0"
-					normalized := normalizeNumber(b.Text)
-					numberParts = append(numberParts, normalized)
-				}
-			} else {
-				nameParts = append(nameParts, b.Text)
-			}
-		}
-	}
-
-	// Heuristics to fix misclassification
-	numRe := regexp.MustCompile(`^[\d,.-]+$`)
-	// Match name ending with digits OR common OCR misread chars for digits (b, B, o, O, l, I, S, c, C, T, ], [, ?)
-	// 'c' or 'C' often appears as '0' or '6' in some fonts or partial detections
-
-	// Case: Number is empty, but we have content in Name
-	if len(numberParts) == 0 && len(nameParts) > 0 {
-		// Check the last part of Name
-		lastIdx := len(nameParts) - 1
-		lastText := nameParts[lastIdx]
-
-		if numRe.MatchString(lastText) {
-			// The last block is purely numeric -> Move to Number
-			numberParts = append(numberParts, normalizeNumber(lastText))
-			nameParts = nameParts[:lastIdx]
-		} else {
-			// Check for Name + Number merge (e.g., "Name1" or "Name12")
-			// But be careful: some names actually end in numbers.
-			// Heuristic: If we haven't found a number block for this row, AND the name ends in digits,
-			// AND the digits are "1", "7", "3" (common thin digits merged), split it.
-			// Or just use strict regex for the number part.
-
-			// Fix for "星月池1" where 1 is noise and actual number is 0 (missing).
-			// If we have "Name1" and NO number block, we might split it.
-			// But if the number is truly missing, we should probably output "Name", "1".
-			// However, user says "星月池i" is actually 0.
-			// So "1" or "i" at the end of name might be noise if we expect a number column.
-
-			// Let's rely on the X coordinate separation.
-			// If the text is all in the Name column (X < 100), treat it as Name.
-			// If the OCR detected "星月池1" as a single block at X=33, it's a Name.
-			// If we didn't find a separate number block, then Number is empty.
-			// But we want to extract the number if it was merged.
-			// "星月池1" -> "星月池", "1"?
-			// Only if "1" is clearly a number.
-
-			// Existing logic:
-			// if re.MatchString(text) { ... } -> If it's PURE number, it's a number.
-			// "星月池1" is NOT pure number. So it's treated as Name.
-
-			// Check if we can split trailing digits
-			// Regex to find Name + Number pattern
-			reNameNumMerged := regexp.MustCompile(`^([\p{Han}a-zA-Z\.]+[\d])(\d+)$`)
-
-			if groups := reNameNumMerged.FindStringSubmatch(lastText); len(groups) == 3 {
-				// Potential split
-				// namePart := groups[1]
-				// numPart := groups[2]
-				// But "Level1" is a valid name. "User1" is valid.
-				// "星月池1" -> "星月池", "1".
-				// Since we expect a number column, and we didn't find one (implied by this being a single block row),
-				// maybe we should assume the number was merged?
-				// But wait, "星月池" is X=33. "1" is usually X=160.
-				// If they are merged, the box would be wide?
-				// "星月池1" box width is 87-33 = 54. Normal name width.
-				// So "1" is physically close to "Name".
-				// It's likely NOT the column number (which is far away).
-				// It's noise OR part of the name.
-
-				// User says "Actual is 0". The 0 is missing.
-				// The "1" is noise.
-				// If we can't find the 0, we can't invent it.
-				// But we can clean the name?
-				// If the user says "1" is not part of the name.
-
-				// Let's just strictly enforce that Number must be in the Number column (X > 100).
-				// If we have a row with ONLY a Name block (X < 100), and NO Number block,
-				// output Name, Empty Number.
-				// Currently, "星月池1" is detected as Name. Number is Empty.
-				// CSV: "星月池1, "
-				// User complains "星月池i, actual is 0".
-				// This implies they see "i" or "1" in the name/number?
-				// If they see "星月池i" in CSV name column, and empty number.
-				// Then they want "星月池" and "0".
-				// We missed "0".
-
-				// Strategy:
-				// 1. Try to find "0" (We lowered thresholds).
-				// 2. Clean up "Name1" noise if it looks suspicious?
-				//    If we output "星月池1, ", user is unhappy.
-				//    If we output "星月池, ", user is happier (name is correct, number still missing).
-				//    Let's clean trailing '1' if it follows Chinese characters?
-			}
-
-			// Clean trailing '1', 'i', 'l' if they follow Chinese characters and we don't have a number
-			// This is a heuristic for this specific game/font issue.
-			reNoise := regexp.MustCompile(`([\p{Han}]+)[1ilI]$`)
-			if groups := reNoise.FindStringSubmatch(lastText); len(groups) == 2 {
-				// Replace with just the name part
-				// fmt.Printf("Cleaning noise from name: %s -> %s\n", text, groups[1])
-				nameParts[lastIdx] = groups[1]
-			}
-		}
-	}
-
-	return struct {
-		Name   string
-		Number string
-		Y      float64
-	}{
-		Name:   strings.Join(nameParts, ""),
-		Number: strings.Join(numberParts, ""),
-		Y:      blocks[0].CenterY,
-	}
 }
 
 var (
