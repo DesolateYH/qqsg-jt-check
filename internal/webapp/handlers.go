@@ -18,8 +18,6 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-
-	"qqsg-jt-check/internal/model"
 )
 
 type updateReq struct {
@@ -153,54 +151,33 @@ func (a *App) handleUploadOCR(c *gin.Context) {
 func (a *App) handleOCR(c *gin.Context) {
 	AddUILog("开始执行截图并识别")
 	if legacyFn := getLegacyCaptureFunc(); legacyFn != nil {
-		AddUILog("使用旧版流程：模板识别 + 左键触发 + 滚动长截图")
+		AddUILog("使用滚动截图采集")
 		result, err := legacyFn()
 		if err != nil {
+			log.Printf("legacy capture failed: %v", err)
+			AddUILog("截图采集失败：%v", err)
+			fail(c, http.StatusBadGateway, 5002, "截图采集失败，请确认模板界面状态")
+			return
+		}
+		if result.Image == nil {
+			AddUILog("截图采集未返回图像")
+			fail(c, http.StatusBadGateway, 5002, "截图采集未返回图像")
+			return
+		}
+		added, last, err := a.recognizeAndStore(result.Image, result.ScreenshotPath, time.Time{})
+		if err != nil {
 			log.Printf("legacy ocr failed: %v", err)
-			AddUILog("旧版流程失败：%v", err)
-			fail(c, http.StatusBadGateway, 5002, "OCR识别失败，请确认OCR服务与模板界面状态")
+			AddUILog("OCR失败：%v", err)
+			fail(c, http.StatusBadGateway, 5002, "OCR识别失败")
 			return
 		}
-		if len(result.Rows) == 0 {
-			AddUILog("旧版流程未返回有效行")
-			fail(c, http.StatusBadGateway, 5002, "OCR识别未返回有效行数据")
+		if added == 0 {
+			AddUILog("识别未产出有效记录")
+			fail(c, http.StatusBadGateway, 5002, "OCR识别未返回有效数据")
 			return
 		}
-
-		batchID := a.store.NewBatchID(time.Now())
-		AddUILog("本次统计批次：%s", batchID)
-		var last Record
-		for _, row := range result.Rows {
-			name := model.CleanName(strings.TrimSpace(row.Name))
-			if name == "" {
-				// Symbol-only player names get emptied by CleanName; keep the
-				// raw text rather than silently dropping the row.
-				name = strings.TrimSpace(row.Name)
-			}
-			if name == "" {
-				continue
-			}
-			record, addErr := a.store.AddWithBatch(batchID, name, strings.TrimSpace(row.Number), result.ScreenshotPath, time.Time{})
-			if addErr != nil {
-				log.Printf("save legacy record failed: %v", addErr)
-				AddUILog("保存识别记录失败：%v", addErr)
-				fail(c, http.StatusInternalServerError, 5003, "保存识别记录失败")
-				return
-			}
-			last = record
-		}
-		if last.ID == "" {
-			AddUILog("旧版流程无有效姓名")
-			fail(c, http.StatusBadGateway, 5002, "OCR识别未返回有效姓名")
-			return
-		}
-		AddUILog("识别完成：新增 %d 行，最后记录 %s，count=%d", len(result.Rows), last.Name, last.Count)
-		ok(c, gin.H{
-			"name":  last.Name,
-			"count": last.Count,
-			"added": len(result.Rows),
-			"path":  result.ScreenshotPath,
-		})
+		AddUILog("识别完成：新增 %d 条记录", added)
+		ok(c, last)
 		a.triggerPush()
 		return
 	}

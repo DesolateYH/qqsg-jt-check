@@ -3,6 +3,8 @@ package webapp
 import (
 	"errors"
 	"image"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 )
@@ -42,5 +44,31 @@ func TestRecognizeAndStore_RecognizeError(t *testing.T) {
 	}
 	if added != 0 {
 		t.Fatalf("added=%d, want 0 on error", added)
+	}
+}
+
+func TestHandleOCR_LegacyBranchUsesEngine(t *testing.T) {
+	a, r := newTestApp(t)
+	a.ocr = fakeOCR{result: OCRResult{
+		Items: []OCRItem{
+			{Text: "王五", Confidence: 0.9, Box: mkRect(50, 40, 130, 60)},
+			{Text: "42", Confidence: 0.9, Box: mkRect(400, 40, 450, 60)},
+		},
+	}}
+	// A fake capture callback: produces an image only, does no OCR of its own.
+	SetLegacyCaptureFunc(func() (LegacyCaptureResult, error) {
+		return LegacyCaptureResult{
+			ScreenshotPath: "legacy.png",
+			Image:          image.NewRGBA(image.Rect(0, 0, 10, 10)),
+		}, nil
+	})
+	defer SetLegacyCaptureFunc(nil)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/ocr", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
 	}
 }
