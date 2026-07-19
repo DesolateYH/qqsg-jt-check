@@ -1,15 +1,19 @@
 package webapp
 
-import "sync"
-
-type LegacyRow struct {
-	Name   string
-	Number string
-}
+import (
+	"image"
+	"sync"
+)
 
 type LegacyCaptureResult struct {
+	// ScreenshotPath is the full stitched long image saved to disk; it becomes
+	// the record's associated screenshot path.
 	ScreenshotPath string
-	Rows           []LegacyRow
+	// Image is the acquisition layer's output — already preprocessed (scroll
+	// stitched + cropped to the first column) and ready for recognition. Which
+	// engine recognizes it is decided by the dropdown, independent of how it
+	// was acquired.
+	Image image.Image
 }
 
 type LegacyCaptureFunc func() (LegacyCaptureResult, error)
