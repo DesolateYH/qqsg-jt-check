@@ -16,7 +16,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 
@@ -129,73 +128,22 @@ func (a *App) handleUploadOCR(c *gin.Context) {
 		}
 	}
 
-	ocrResult, err := a.ocr.Recognize(img)
+	added, last, err := a.recognizeAndStore(img, savePath, customTime)
 	if err != nil {
 		AddUILog("OCR识别失败：%v", err)
 		fail(c, http.StatusBadGateway, 5007, "OCR识别失败")
 		return
 	}
-
-	// Prefer box-based parsing when items are available; fall back to flat text.
-	var records []ParsedRecord
-	if len(ocrResult.Items) > 0 {
-		records = ParseOCRRecordsWithBoxes(ocrResult.Items)
-		records = rescoreDigitsForResult(a.ocr, img, ocrResult, records)
-	}
-	if len(records) == 0 {
-		records = ParseOCRRecords(ocrResult.OCRText)
-	}
-	if len(records) == 0 {
-		// Fallback to single record if parse fails
-		name := strings.TrimSpace(ocrResult.Name)
-		count := strings.TrimSpace(ocrResult.OCRText)
-
-		isNoise := false
-		if name == "" {
-			name = "unknown"
-		} else if digitOnlyRe.MatchString(name) {
-			isNoise = true
-		} else if utf8.RuneCountInString(name) <= 1 {
-			isNoise = true
-		} else if punctNameRe.MatchString(name) {
-			isNoise = true
-		}
-
-		if !isNoise {
-			records = append(records, ParsedRecord{Name: model.CleanName(name), Count: count})
-		}
-	}
-
-	batchTime := customTime
-	if batchTime.IsZero() {
-		batchTime = time.Now()
-	}
-	batchID := a.store.NewBatchID(batchTime)
-	AddUILog("本次统计批次：%s", batchID)
-	var last Record
-	var addedCount int
-	for _, rec := range records {
-		name := a.store.MatchKnownName(rec.Name, rosterMatchThreshold)
-		r, err := a.store.AddWithBatch(batchID, name, rec.Count, savePath, customTime)
-		if err != nil {
-			log.Printf("save record failed: %v", err)
-			continue
-		}
-		last = r
-		addedCount++
-	}
-
-	if addedCount == 0 {
+	if added == 0 {
 		fail(c, http.StatusInternalServerError, 5008, "保存记录失败")
 		return
 	}
 
-	AddUILog("上传识别完成：新增 %d 条记录", addedCount)
-	// Return the last record or a summary
+	AddUILog("上传识别完成：新增 %d 条记录", added)
 	ok(c, gin.H{
 		"name":     last.Name,
-		"count":    last.Count, // This is batch count, not value
-		"added":    addedCount,
+		"count":    last.Count,
+		"added":    added,
 		"path":     savePath,
 		"ocr_text": last.OCRText,
 	})
@@ -264,67 +212,19 @@ func (a *App) handleOCR(c *gin.Context) {
 		fail(c, http.StatusInternalServerError, 5001, "截图失败，请检查系统权限")
 		return
 	}
-	ocrResult, err := a.ocr.Recognize(img)
+	added, last, err := a.recognizeAndStore(img, path, time.Time{})
 	if err != nil {
 		log.Printf("ocr failed: %v", err)
 		AddUILog("OCR失败：%v", err)
 		fail(c, http.StatusBadGateway, 5002, "OCR识别失败，请确认已安装Tesseract和语言包")
 		return
 	}
-
-	var records []ParsedRecord
-	if len(ocrResult.Items) > 0 {
-		records = ParseOCRRecordsWithBoxes(ocrResult.Items)
-		records = rescoreDigitsForResult(a.ocr, img, ocrResult, records)
-	}
-	if len(records) == 0 {
-		records = ParseOCRRecords(ocrResult.OCRText)
-	}
-	if len(records) == 0 {
-		// If ParseOCRRecords couldn't find any "name count" pairs, fallback to basic logic
-		// But still apply noise filters
-		name := strings.TrimSpace(ocrResult.Name)
-		count := strings.TrimSpace(ocrResult.OCRText)
-
-		// Filter out noise even in fallback mode
-		isNoise := false
-		if name == "" {
-			name = "unknown"
-		} else if digitOnlyRe.MatchString(name) {
-			isNoise = true
-		} else if utf8.RuneCountInString(name) <= 1 {
-			isNoise = true
-		} else if punctNameRe.MatchString(name) {
-			// If name is purely symbols/punctuation/noise
-			isNoise = true
-		}
-
-		if !isNoise {
-			records = append(records, ParsedRecord{Name: model.CleanName(name), Count: count})
-		}
-	}
-
-	batchID := a.store.NewBatchID(time.Now())
-	AddUILog("本次统计批次：%s", batchID)
-	var last Record
-	var addedCount int
-	for _, rec := range records {
-		name := a.store.MatchKnownName(rec.Name, rosterMatchThreshold)
-		r, err := a.store.AddWithBatch(batchID, name, rec.Count, path, time.Time{})
-		if err != nil {
-			log.Printf("save record failed: %v", err)
-			continue
-		}
-		last = r
-		addedCount++
-	}
-
-	if addedCount == 0 {
+	if added == 0 {
 		fail(c, http.StatusInternalServerError, 5003, "保存记录失败")
 		return
 	}
 
-	AddUILog("识别完成：新增 %d 条记录", addedCount)
+	AddUILog("识别完成：新增 %d 条记录", added)
 	ok(c, last)
 	a.triggerPush()
 }
