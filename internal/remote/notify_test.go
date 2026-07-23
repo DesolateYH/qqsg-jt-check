@@ -64,7 +64,7 @@ func TestUnchangedPeople(t *testing.T) {
 		rec("孙八", "5", "202607181", t3),
 	})
 
-	batchID, people := s.UnchangedPeople()
+	batchID, people := s.UnchangedPeople(time.Date(2026, 7, 18, 12, 0, 0, 0, beijing))
 	if batchID != "202607181" {
 		t.Fatalf("batchID = %q, want 202607181", batchID)
 	}
@@ -106,7 +106,7 @@ func TestUnchangedPeopleFreezesLeave(t *testing.T) {
 		t.Fatalf("replace: %v", err)
 	}
 
-	_, people := s.UnchangedPeople()
+	_, people := s.UnchangedPeople(time.Date(2026, 7, 24, 12, 0, 0, 0, beijing))
 	if len(people) != 1 {
 		t.Fatalf("people = %+v, want 1", people)
 	}
@@ -119,6 +119,39 @@ func TestUnchangedPeopleFreezesLeave(t *testing.T) {
 	}
 	if p.LeaveRemaining != 1 {
 		t.Fatalf("LeaveRemaining = %d, want 1", p.LeaveRemaining)
+	}
+}
+
+// 昨天的记录 + 回溯到昨天的请假：推送当天(now)在窗口内，
+// 显示请假、剩余按“今天”算（而非记录日期），且昨天的漏做被豁免。
+func TestUnchangedPeopleBackdatedLeaveRemainingFromToday(t *testing.T) {
+	t22 := time.Date(2026, 7, 22, 10, 0, 0, 0, time.UTC)
+	t23 := time.Date(2026, 7, 23, 10, 0, 0, 0, time.UTC) // 最新批次=昨天
+	records := []model.Record{
+		rec("张三", "3", "202607221", t22),
+		rec("张三", "3", "202607231", t23),
+	}
+	s := newTestStore(t, records)
+	// 请假回溯到 07-23 起 3 天 → [07-23, 07-26)，覆盖昨天的记录
+	leaveStart := time.Date(2026, 7, 23, 0, 0, 0, 0, model.Beijing)
+	if err := s.ReplaceAll(model.PersistedData{
+		Records: records,
+		Leaves:  []model.Leave{model.NewLeave("张三", 3, leaveStart)},
+	}); err != nil {
+		t.Fatalf("replace: %v", err)
+	}
+
+	now := time.Date(2026, 7, 24, 12, 0, 0, 0, model.Beijing) // 推送当天
+	_, people := s.UnchangedPeople(now)
+	if len(people) != 1 {
+		t.Fatalf("people = %+v, want 1", people)
+	}
+	p := people[0]
+	if !p.OnLeave {
+		t.Fatalf("张三 should be OnLeave (record 07-23 falls in [07-23,07-26))")
+	}
+	if p.LeaveRemaining != 2 {
+		t.Fatalf("LeaveRemaining = %d, want 2 (counted from today 07-24)", p.LeaveRemaining)
 	}
 }
 
@@ -145,7 +178,7 @@ func TestUnchangedStreakExcludingLeave(t *testing.T) {
 
 func TestUnchangedPeopleEmptyStore(t *testing.T) {
 	s := newTestStore(t, nil)
-	batchID, people := s.UnchangedPeople()
+	batchID, people := s.UnchangedPeople(time.Date(2026, 7, 18, 12, 0, 0, 0, beijing))
 	if batchID != "" || len(people) != 0 {
 		t.Fatalf("got (%q, %+v), want empty", batchID, people)
 	}

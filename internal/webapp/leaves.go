@@ -28,10 +28,11 @@ func (s *Store) HasPerson(name string) bool {
 	return ok
 }
 
-// AddLeave grants name a leave of days calendar days starting on now's Beijing
-// day. Any window currently covering now is truncated to today first, so a
-// person has at most one active window (new grant replaces the old).
-func (s *Store) AddLeave(name string, days int, now time.Time) (Leave, error) {
+// AddLeave grants name a leave of days calendar days over [start, start+days)
+// (start truncated to its Beijing day; start may be backdated). Any window
+// still active as of now is truncated to today first, so a person has at most
+// one active window (new grant replaces the old).
+func (s *Store) AddLeave(name string, start time.Time, days int, now time.Time) (Leave, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return Leave{}, errors.New("角色名不能为空")
@@ -47,7 +48,7 @@ func (s *Store) AddLeave(name string, days int, now time.Time) (Leave, error) {
 			s.leaves[i].End = today
 		}
 	}
-	lv := model.NewLeave(name, days, now)
+	lv := model.NewLeave(name, days, start)
 	s.leaves = append(s.leaves, lv)
 	if err := s.saveLocked(); err != nil {
 		return Leave{}, err
@@ -104,8 +105,9 @@ func (s *Store) CancelLeave(name string, now time.Time) bool {
 
 func (a *App) handleAddLeave(c *gin.Context) {
 	var req struct {
-		Name string `json:"name"`
-		Days int    `json:"days"`
+		Name  string `json:"name"`
+		Days  int    `json:"days"`
+		Start string `json:"start"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		fail(c, http.StatusBadRequest, 4001, "参数格式错误")
@@ -121,7 +123,16 @@ func (a *App) handleAddLeave(c *gin.Context) {
 		return
 	}
 	now := time.Now()
-	lv, err := a.store.AddLeave(name, req.Days, now)
+	start := now
+	if raw := strings.TrimSpace(req.Start); raw != "" {
+		t, err := time.ParseInLocation("2006-01-02", raw, model.Beijing)
+		if err != nil {
+			fail(c, http.StatusBadRequest, 4001, "起始日期格式错误，应为 YYYY-MM-DD")
+			return
+		}
+		start = t
+	}
+	lv, err := a.store.AddLeave(name, start, req.Days, now)
 	if err != nil {
 		fail(c, http.StatusInternalServerError, 5001, "保存失败: "+err.Error())
 		return

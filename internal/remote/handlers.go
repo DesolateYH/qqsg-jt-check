@@ -117,7 +117,7 @@ func (s *Server) handleNotify(c *gin.Context) {
 		return
 	}
 
-	batchID, people := s.store.UnchangedPeople()
+	batchID, people := s.store.UnchangedPeople(time.Now().In(beijing))
 	msg := buildNotifyMessage(time.Now().In(beijing), batchID, people)
 	if err := s.napcat.SendGroupMsg(c.Request.Context(), req.GroupID, []napcat.Segment{napcat.TextSegment(msg)}); err != nil {
 		fail(c, http.StatusBadGateway, 5021, "发送群消息失败: "+err.Error())
