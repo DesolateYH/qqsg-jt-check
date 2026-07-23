@@ -1,9 +1,15 @@
 package webapp
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/gin-gonic/gin"
 
 	"qqsg-jt-check/internal/model"
 )
@@ -83,5 +89,84 @@ func TestExportIncludesLeaves(t *testing.T) {
 	}
 	if got := s.ExportPersistedData().Leaves; len(got) != 1 || got[0].Name != "张三" {
 		t.Fatalf("exported leaves = %+v", got)
+	}
+}
+
+func newLeaveApp(t *testing.T) *App {
+	t.Helper()
+	return &App{store: newLeaveStore(t)}
+}
+
+func TestHandleAddLeave(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	a := newLeaveApp(t)
+	r := gin.New()
+	r.POST("/api/leaves", a.handleAddLeave)
+
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/leaves", strings.NewReader(`{"name":"张三","days":3}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Code int `json:"code"`
+		Data struct {
+			Name    string `json:"name"`
+			End     string `json:"end"`
+			Warning string `json:"warning"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if resp.Code != 0 || resp.Data.Name != "张三" {
+		t.Fatalf("resp = %s", w.Body.String())
+	}
+	// 名字不在记录中 → 带 warning
+	if resp.Data.Warning == "" {
+		t.Fatalf("expected warning for unknown name")
+	}
+}
+
+func TestHandleAddLeaveRejectsBadDays(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	a := newLeaveApp(t)
+	r := gin.New()
+	r.POST("/api/leaves", a.handleAddLeave)
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/leaves", strings.NewReader(`{"name":"张三","days":0}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", w.Code)
+	}
+}
+
+func TestHandleListAndCancelLeave(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	a := newLeaveApp(t)
+	if _, err := a.store.AddLeave("张三", 3, time.Now()); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	r := gin.New()
+	r.GET("/api/leaves", a.handleListLeaves)
+	r.DELETE("/api/leaves", a.handleCancelLeave)
+
+	// list
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/leaves", nil))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "张三") {
+		t.Fatalf("list body = %s", w.Body.String())
+	}
+	// cancel
+	w = httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodDelete, "/api/leaves", strings.NewReader(`{"name":"张三"}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"cancelled":true`) {
+		t.Fatalf("cancel body = %s", w.Body.String())
 	}
 }
