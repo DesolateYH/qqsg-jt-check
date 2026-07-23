@@ -19,6 +19,7 @@ type Store struct {
 	records     []model.Record
 	aliases     []model.NameAlias
 	mergeAudits []model.MergeAudit
+	leaves      []model.Leave
 }
 
 // NewStore creates a new Store that persists data to filePath.
@@ -28,6 +29,7 @@ func NewStore(filePath string) *Store {
 		records:     make([]model.Record, 0, 128),
 		aliases:     make([]model.NameAlias, 0),
 		mergeAudits: make([]model.MergeAudit, 0),
+		leaves:      make([]model.Leave, 0),
 	}
 }
 
@@ -68,6 +70,10 @@ func (s *Store) Load() error {
 	if s.mergeAudits == nil {
 		s.mergeAudits = make([]model.MergeAudit, 0)
 	}
+	s.leaves = data.Leaves
+	if s.leaves == nil {
+		s.leaves = make([]model.Leave, 0)
+	}
 	return nil
 }
 
@@ -88,6 +94,10 @@ func (s *Store) ReplaceAll(data model.PersistedData) error {
 	s.mergeAudits = data.MergeAudits
 	if s.mergeAudits == nil {
 		s.mergeAudits = make([]model.MergeAudit, 0)
+	}
+	s.leaves = data.Leaves
+	if s.leaves == nil {
+		s.leaves = make([]model.Leave, 0)
 	}
 	return s.saveLocked()
 }
@@ -283,6 +293,7 @@ func (s *Store) saveLocked() error {
 		Records:     s.records,
 		Aliases:     s.aliases,
 		MergeAudits: s.mergeAudits,
+		Leaves:      s.leaves,
 	}
 	b, err := json.MarshalIndent(data, "", "  ")
 	if err != nil {
