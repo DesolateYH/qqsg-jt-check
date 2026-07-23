@@ -151,7 +151,15 @@ func buildNotifyMessage(now time.Time, batchID string, people []unchangedPerson)
 	fmt.Fprintf(&b, "未变化（%d 人）：", len(people))
 	used := len([]rune(b.String()))
 	for _, p := range people {
-		line := fmt.Sprintf("\n%s（当前次数 %s，连续 %d 天未做福利，本月第 %d 次）", p.Name, p.Count, p.Streak, p.MonthCount)
+		var line string
+		switch {
+		case p.OnLeave && p.Streak >= 1:
+			line = fmt.Sprintf("\n%s（当前次数 %s，连续 %d 天未做福利，本月第 %d 次，请假剩余 %d 天）", p.Name, p.Count, p.Streak, p.MonthCount, p.LeaveRemaining)
+		case p.OnLeave:
+			line = fmt.Sprintf("\n%s（当前次数 %s，请假中，剩余 %d 天）", p.Name, p.Count, p.LeaveRemaining)
+		default:
+			line = fmt.Sprintf("\n%s（当前次数 %s，连续 %d 天未做福利，本月第 %d 次）", p.Name, p.Count, p.Streak, p.MonthCount)
+		}
 		n := len([]rune(line))
 		if used+n > maxNotifyRunes {
 			fmt.Fprintf(&b, "\n……等共 %d 人", len(people))
@@ -175,6 +183,14 @@ const maxChannelSegmentRunes = 100
 // carries the announcement prefix; every segment starts with /C20, stays
 // within maxChannelSegmentRunes runes and ends with "。".
 func buildChannelNotice(people []unchangedPerson) []string {
+	active := make([]unchangedPerson, 0, len(people))
+	for _, p := range people {
+		if p.OnLeave {
+			continue
+		}
+		active = append(active, p)
+	}
+	people = active
 	if len(people) == 0 {
 		return nil
 	}
