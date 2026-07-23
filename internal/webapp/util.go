@@ -61,7 +61,8 @@ func ParseOCRRecordsWithBoxes(items []OCRItem) []ParsedRecord {
 	sort.Slice(entries, func(i, j int) bool { return entries[i].cy < entries[j].cy })
 
 	// Cluster by y proximity using a tolerance proportional to median box height.
-	tol := medianFloat(heights) * 0.6
+	medianH := medianFloat(heights)
+	tol := medianH * 0.6
 	if tol <= 0 {
 		tol = 10
 	}
@@ -117,6 +118,13 @@ func ParseOCRRecordsWithBoxes(items []OCRItem) []ParsedRecord {
 			continue
 		}
 		if name == "" {
+			// A count-only cluster is only a real (name-unreadable) player when
+			// its box spans a single row. A digit box much taller than the
+			// median row is column bleed - several rows' counts detected as one
+			// region (e.g. "21"+"22"+"22") - not a person.
+			if _, _, h, ok := boxCenter(row[countIdx].box); ok && medianH > 0 && h > medianH*1.8 {
+				continue
+			}
 			// Name failed OCR entirely; keep the person visible under a
 			// placeholder instead of silently undercounting.
 			unnamed++

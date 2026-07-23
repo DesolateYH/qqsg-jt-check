@@ -40,6 +40,12 @@ func rescoreDigits(recognizer any, img image.Image, records []ParsedRecord) []Pa
 		if err != nil || text == "" {
 			continue
 		}
+		// Welfare counts never exceed 3 digits. A longer digit run means the
+		// crop bled into neighboring rows or a watermark (e.g. "21"+"22"+"22"
+		// -> "212222"), so keep the original instead of swapping garbage in.
+		if len(text) > 3 {
+			continue
+		}
 		if conf > rec.CountConfidence {
 			rec.Count = text
 			rec.CountConfidence = conf

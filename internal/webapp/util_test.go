@@ -156,6 +156,9 @@ func TestParseOCRRecordsWithBoxesKeepsWeirdNamesWithCount(t *testing.T) {
 		{Text: "17", Confidence: 0.94, Box: mkRect(400, 220, 450, 240)},
 		// Watermark digit run must still be rejected (count too long).
 		{Text: "1111111", Confidence: 0.40, Box: mkRect(200, 280, 350, 300)},
+		// Count-only cluster whose box spans several rows is column bleed
+		// (misdetected region over "21"/"22"/"22"), not an unreadable player.
+		{Text: "21", Confidence: 0.42, Box: mkRect(400, 340, 450, 420)},
 	}
 	got := ParseOCRRecordsWithBoxes(items)
 	want := []struct{ Name, Count string }{
