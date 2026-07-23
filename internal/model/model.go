@@ -118,4 +118,5 @@ type PersistedData struct {
 	Records     []Record     `json:"records"`
 	Aliases     []NameAlias  `json:"aliases,omitempty"`
 	MergeAudits []MergeAudit `json:"merge_audits,omitempty"`
+	Leaves      []Leave      `json:"leaves,omitempty"`
 }

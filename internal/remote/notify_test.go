@@ -83,6 +83,66 @@ func TestUnchangedPeople(t *testing.T) {
 	}
 }
 
+func TestUnchangedPeopleFreezesLeave(t *testing.T) {
+	// 张三：7/22、7/23、7/24 三批次数都相同（都没做福利）。
+	// 请假覆盖 7/24（当天），因此 7/24 那次比较被冻结：
+	//   无请假时 streak=2、month=2；冻结 7/24 后 streak=1、month=1，且带请假标记。
+	t22 := time.Date(2026, 7, 22, 10, 0, 0, 0, time.UTC)
+	t23 := time.Date(2026, 7, 23, 10, 0, 0, 0, time.UTC)
+	t24 := time.Date(2026, 7, 24, 10, 0, 0, 0, time.UTC)
+	s := newTestStore(t, []model.Record{
+		rec("张三", "3", "202607221", t22),
+		rec("张三", "3", "202607231", t23),
+		rec("张三", "3", "202607241", t24),
+	})
+	if err := s.ReplaceAll(model.PersistedData{
+		Records: []model.Record{
+			rec("张三", "3", "202607221", t22),
+			rec("张三", "3", "202607231", t23),
+			rec("张三", "3", "202607241", t24),
+		},
+		Leaves: []model.Leave{model.NewLeave("张三", 1, time.Date(2026, 7, 24, 0, 0, 0, 0, model.Beijing))},
+	}); err != nil {
+		t.Fatalf("replace: %v", err)
+	}
+
+	_, people := s.UnchangedPeople()
+	if len(people) != 1 {
+		t.Fatalf("people = %+v, want 1", people)
+	}
+	p := people[0]
+	if !p.OnLeave {
+		t.Fatalf("张三 should be flagged OnLeave")
+	}
+	if p.Streak != 1 || p.MonthCount != 1 {
+		t.Fatalf("frozen counts = (streak %d, month %d), want (1, 1)", p.Streak, p.MonthCount)
+	}
+	if p.LeaveRemaining != 1 {
+		t.Fatalf("LeaveRemaining = %d, want 1", p.LeaveRemaining)
+	}
+}
+
+func TestUnchangedStreakExcludingLeave(t *testing.T) {
+	t22 := time.Date(2026, 7, 22, 10, 0, 0, 0, time.UTC)
+	t23 := time.Date(2026, 7, 23, 10, 0, 0, 0, time.UTC)
+	t24 := time.Date(2026, 7, 24, 10, 0, 0, 0, time.UTC)
+	records := []model.Record{
+		rec("张三", "3", "202607241", t24),
+		rec("张三", "3", "202607231", t23),
+		rec("张三", "3", "202607221", t22),
+	}
+	// 无请假：2 次比较
+	none := func(model.Record) bool { return false }
+	if got := unchangedStreakExcludingLeave(records, none); got != 2 {
+		t.Fatalf("streak without leave = %d, want 2", got)
+	}
+	// 冻结最新一次比较（7/24 那条较新记录在请假中）：应为 1，且不中断连续
+	onLeave := func(r model.Record) bool { return r.BatchID == "202607241" }
+	if got := unchangedStreakExcludingLeave(records, onLeave); got != 1 {
+		t.Fatalf("streak freezing latest = %d, want 1", got)
+	}
+}
+
 func TestUnchangedPeopleEmptyStore(t *testing.T) {
 	s := newTestStore(t, nil)
 	batchID, people := s.UnchangedPeople()
@@ -117,6 +177,51 @@ func TestBuildNotifyMessageEmpty(t *testing.T) {
 		"本批次无未变化人员"
 	if msg != want {
 		t.Fatalf("msg =\n%s\nwant\n%s", msg, want)
+	}
+}
+
+func TestBuildNotifyMessageLeaveSuffix(t *testing.T) {
+	now := time.Date(2026, 7, 24, 21, 30, 0, 0, time.UTC)
+	msg := buildNotifyMessage(now, "202607241", []unchangedPerson{
+		{Name: "张三", Count: "3", Streak: 2, MonthCount: 2, OnLeave: true, LeaveRemaining: 3},
+		{Name: "李四", Count: "5", Streak: 0, MonthCount: 0, OnLeave: true, LeaveRemaining: 1},
+		{Name: "王五", Count: "7", Streak: 4, MonthCount: 6},
+	})
+	// 有历史累计的请假：完整行 + 请假剩余
+	if !strings.Contains(msg, "张三（当前次数 3，连续 2 天未做福利，本月第 2 次，请假剩余 3 天）") {
+		t.Fatalf("missing 张三 leave line, got:\n%s", msg)
+	}
+	// 首次漏做即在请假（streak 0）：简化文案
+	if !strings.Contains(msg, "李四（当前次数 5，请假中，剩余 1 天）") {
+		t.Fatalf("missing 李四 simplified line, got:\n%s", msg)
+	}
+	// 非请假：原样
+	if !strings.Contains(msg, "王五（当前次数 7，连续 4 天未做福利，本月第 6 次）") {
+		t.Fatalf("missing 王五 normal line, got:\n%s", msg)
+	}
+	// /C20 点名只含王五，不含请假的张三/李四
+	if !strings.Contains(msg, "/C20公布一下今天没做福利的名单，王五。") {
+		t.Fatalf("channel notice should name only 王五, got:\n%s", msg)
+	}
+	if strings.Contains(msg, "名单，张三") || strings.Contains(msg, "，张三，") || strings.Contains(msg, "，李四。") {
+		t.Fatalf("channel notice must exclude on-leave people, got:\n%s", msg)
+	}
+}
+
+func TestBuildChannelNoticeExcludesLeave(t *testing.T) {
+	segs := buildChannelNotice([]unchangedPerson{
+		{Name: "张三", OnLeave: true},
+		{Name: "李四"},
+	})
+	want := []string{"/C20公布一下今天没做福利的名单，李四。"}
+	if len(segs) != 1 || segs[0] != want[0] {
+		t.Fatalf("segs = %q, want %q", segs, want)
+	}
+}
+
+func TestBuildChannelNoticeAllOnLeave(t *testing.T) {
+	if segs := buildChannelNotice([]unchangedPerson{{Name: "张三", OnLeave: true}}); segs != nil {
+		t.Fatalf("segs = %q, want nil when everyone is on leave", segs)
 	}
 }
 
