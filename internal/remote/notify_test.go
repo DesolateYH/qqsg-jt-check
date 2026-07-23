@@ -180,6 +180,51 @@ func TestBuildNotifyMessageEmpty(t *testing.T) {
 	}
 }
 
+func TestBuildNotifyMessageLeaveSuffix(t *testing.T) {
+	now := time.Date(2026, 7, 24, 21, 30, 0, 0, time.UTC)
+	msg := buildNotifyMessage(now, "202607241", []unchangedPerson{
+		{Name: "张三", Count: "3", Streak: 2, MonthCount: 2, OnLeave: true, LeaveRemaining: 3},
+		{Name: "李四", Count: "5", Streak: 0, MonthCount: 0, OnLeave: true, LeaveRemaining: 1},
+		{Name: "王五", Count: "7", Streak: 4, MonthCount: 6},
+	})
+	// 有历史累计的请假：完整行 + 请假剩余
+	if !strings.Contains(msg, "张三（当前次数 3，连续 2 天未做福利，本月第 2 次，请假剩余 3 天）") {
+		t.Fatalf("missing 张三 leave line, got:\n%s", msg)
+	}
+	// 首次漏做即在请假（streak 0）：简化文案
+	if !strings.Contains(msg, "李四（当前次数 5，请假中，剩余 1 天）") {
+		t.Fatalf("missing 李四 simplified line, got:\n%s", msg)
+	}
+	// 非请假：原样
+	if !strings.Contains(msg, "王五（当前次数 7，连续 4 天未做福利，本月第 6 次）") {
+		t.Fatalf("missing 王五 normal line, got:\n%s", msg)
+	}
+	// /C20 点名只含王五，不含请假的张三/李四
+	if !strings.Contains(msg, "/C20公布一下今天没做福利的名单，王五。") {
+		t.Fatalf("channel notice should name only 王五, got:\n%s", msg)
+	}
+	if strings.Contains(msg, "名单，张三") || strings.Contains(msg, "，张三，") || strings.Contains(msg, "，李四。") {
+		t.Fatalf("channel notice must exclude on-leave people, got:\n%s", msg)
+	}
+}
+
+func TestBuildChannelNoticeExcludesLeave(t *testing.T) {
+	segs := buildChannelNotice([]unchangedPerson{
+		{Name: "张三", OnLeave: true},
+		{Name: "李四"},
+	})
+	want := []string{"/C20公布一下今天没做福利的名单，李四。"}
+	if len(segs) != 1 || segs[0] != want[0] {
+		t.Fatalf("segs = %q, want %q", segs, want)
+	}
+}
+
+func TestBuildChannelNoticeAllOnLeave(t *testing.T) {
+	if segs := buildChannelNotice([]unchangedPerson{{Name: "张三", OnLeave: true}}); segs != nil {
+		t.Fatalf("segs = %q, want nil when everyone is on leave", segs)
+	}
+}
+
 func TestBuildNotifyMessageTruncates(t *testing.T) {
 	now := time.Date(2026, 7, 18, 21, 30, 0, 0, time.UTC)
 	people := make([]unchangedPerson, 300)
