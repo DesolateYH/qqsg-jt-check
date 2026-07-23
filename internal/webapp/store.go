@@ -21,6 +21,7 @@ type Store struct {
 	aliasToCanonical map[string]string
 	aliases          map[string]NameAlias
 	mergeAudits      []MergeAudit
+	leaves           []Leave
 }
 
 func NewStore(filePath string) *Store {
@@ -31,6 +32,7 @@ func NewStore(filePath string) *Store {
 		aliasToCanonical: make(map[string]string),
 		aliases:          make(map[string]NameAlias),
 		mergeAudits:      make([]MergeAudit, 0, 128),
+		leaves:           make([]Leave, 0),
 	}
 }
 
@@ -50,6 +52,7 @@ func (s *Store) Load() error {
 		Records:     make([]Record, 0, 128),
 		Aliases:     make([]NameAlias, 0, 128),
 		MergeAudits: make([]MergeAudit, 0, 128),
+		Leaves:      make([]Leave, 0),
 	}
 	if len(strings.TrimSpace(string(b))) > 0 {
 		if err := json.Unmarshal(b, &storeData); err != nil {
@@ -63,6 +66,10 @@ func (s *Store) Load() error {
 
 	s.records = storeData.Records
 	s.mergeAudits = storeData.MergeAudits
+	s.leaves = storeData.Leaves
+	if s.leaves == nil {
+		s.leaves = make([]Leave, 0)
+	}
 	// Reset s.aliases here so a Reload() after record deletion drops orphan
 	// entries from the previous load. rebuildCounterLocked only resets
 	// aliasToCanonical and nameCounter; its internal callers (Update,
@@ -664,6 +671,7 @@ func (s *Store) ExportPersistedData() model.PersistedData {
 		Records:     append([]Record(nil), s.records...),
 		Aliases:     aliases,
 		MergeAudits: append([]MergeAudit(nil), s.mergeAudits...),
+		Leaves:      append([]Leave(nil), s.leaves...),
 	}
 }
 
@@ -682,6 +690,7 @@ func (s *Store) saveLocked() error {
 		Records:     s.records,
 		Aliases:     aliases,
 		MergeAudits: s.mergeAudits,
+		Leaves:      s.leaves,
 	}
 	b, err := json.MarshalIndent(data, "", "  ")
 	if err != nil {

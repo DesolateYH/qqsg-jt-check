@@ -16,3 +16,4 @@ type OCRResult = model.OCRResult
 type OCRItem = model.OCRItem
 type NameAlias = model.NameAlias
 type MergeAudit = model.MergeAudit
+type Leave = model.Leave
