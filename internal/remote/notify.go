@@ -15,10 +15,12 @@ import (
 // comparisons whose newer record falls in the latest record's month, so a
 // cross-month comparison is attributed to the newer batch's month.
 type unchangedPerson struct {
-	Name       string
-	Count      string
-	Streak     int
-	MonthCount int
+	Name           string
+	Count          string
+	Streak         int
+	MonthCount     int
+	OnLeave        bool
+	LeaveRemaining int
 }
 
 // UnchangedPeople returns the latest batch ID (the batch of the most recently
@@ -58,11 +60,22 @@ func (s *Store) UnchangedPeople() (string, []unchangedPerson) {
 		if previous == "" || current != previous {
 			continue
 		}
+		onLeaveFn := func(r model.Record) bool {
+			_, on := model.LeaveFor(s.leaves, name, r.CreatedAt)
+			return on
+		}
+		lv, onLeaveNow := model.LeaveFor(s.leaves, name, latest.CreatedAt)
+		remaining := 0
+		if onLeaveNow {
+			remaining = lv.RemainingDays(latest.CreatedAt)
+		}
 		people = append(people, unchangedPerson{
-			Name:       name,
-			Count:      current,
-			Streak:     model.CalcUnchangedStreak(records) - 1,
-			MonthCount: calcMonthUnchanged(records),
+			Name:           name,
+			Count:          current,
+			Streak:         unchangedStreakExcludingLeave(records, onLeaveFn),
+			MonthCount:     monthUnchangedExcludingLeave(records, onLeaveFn),
+			OnLeave:        onLeaveNow,
+			LeaveRemaining: remaining,
 		})
 	}
 
@@ -75,10 +88,29 @@ func (s *Store) UnchangedPeople() (string, []unchangedPerson) {
 	return latestBatch, people
 }
 
-// calcMonthUnchanged counts, over records sorted newest-first, the adjacent
-// pairs with identical counts whose newer record falls in the same month as
-// the person's latest record.
-func calcMonthUnchanged(records []model.Record) int {
+// unchangedStreakExcludingLeave counts no-change comparisons from newest,
+// skipping any comparison whose newer record is on leave (neither counted nor
+// treated as a break), stopping at the first changed comparison. Records must
+// be sorted newest-first.
+func unchangedStreakExcludingLeave(records []model.Record, onLeave func(model.Record) bool) int {
+	streak := 0
+	for i := 0; i+1 < len(records); i++ {
+		if strings.TrimSpace(records[i].OCRText) != strings.TrimSpace(records[i+1].OCRText) {
+			break
+		}
+		if onLeave(records[i]) {
+			continue
+		}
+		streak++
+	}
+	return streak
+}
+
+// monthUnchangedExcludingLeave counts, over records sorted newest-first, the
+// adjacent pairs with identical counts whose newer record falls in the same
+// month as the person's latest record, skipping any pair whose newer record is
+// on leave.
+func monthUnchangedExcludingLeave(records []model.Record, onLeave func(model.Record) bool) int {
 	if len(records) < 2 {
 		return 0
 	}
@@ -89,6 +121,9 @@ func calcMonthUnchanged(records []model.Record) int {
 		newer := records[i].CreatedAt.In(beijing)
 		if newer.Year() != year || newer.Month() != month {
 			break
+		}
+		if onLeave(records[i]) {
+			continue
 		}
 		if strings.TrimSpace(records[i].OCRText) == strings.TrimSpace(records[i+1].OCRText) {
 			count++

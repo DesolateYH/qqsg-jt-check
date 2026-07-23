@@ -83,6 +83,66 @@ func TestUnchangedPeople(t *testing.T) {
 	}
 }
 
+func TestUnchangedPeopleFreezesLeave(t *testing.T) {
+	// 张三：7/22、7/23、7/24 三批次数都相同（都没做福利）。
+	// 请假覆盖 7/24（当天），因此 7/24 那次比较被冻结：
+	//   无请假时 streak=2、month=2；冻结 7/24 后 streak=1、month=1，且带请假标记。
+	t22 := time.Date(2026, 7, 22, 10, 0, 0, 0, time.UTC)
+	t23 := time.Date(2026, 7, 23, 10, 0, 0, 0, time.UTC)
+	t24 := time.Date(2026, 7, 24, 10, 0, 0, 0, time.UTC)
+	s := newTestStore(t, []model.Record{
+		rec("张三", "3", "202607221", t22),
+		rec("张三", "3", "202607231", t23),
+		rec("张三", "3", "202607241", t24),
+	})
+	if err := s.ReplaceAll(model.PersistedData{
+		Records: []model.Record{
+			rec("张三", "3", "202607221", t22),
+			rec("张三", "3", "202607231", t23),
+			rec("张三", "3", "202607241", t24),
+		},
+		Leaves: []model.Leave{model.NewLeave("张三", 1, time.Date(2026, 7, 24, 0, 0, 0, 0, model.Beijing))},
+	}); err != nil {
+		t.Fatalf("replace: %v", err)
+	}
+
+	_, people := s.UnchangedPeople()
+	if len(people) != 1 {
+		t.Fatalf("people = %+v, want 1", people)
+	}
+	p := people[0]
+	if !p.OnLeave {
+		t.Fatalf("张三 should be flagged OnLeave")
+	}
+	if p.Streak != 1 || p.MonthCount != 1 {
+		t.Fatalf("frozen counts = (streak %d, month %d), want (1, 1)", p.Streak, p.MonthCount)
+	}
+	if p.LeaveRemaining != 1 {
+		t.Fatalf("LeaveRemaining = %d, want 1", p.LeaveRemaining)
+	}
+}
+
+func TestUnchangedStreakExcludingLeave(t *testing.T) {
+	t22 := time.Date(2026, 7, 22, 10, 0, 0, 0, time.UTC)
+	t23 := time.Date(2026, 7, 23, 10, 0, 0, 0, time.UTC)
+	t24 := time.Date(2026, 7, 24, 10, 0, 0, 0, time.UTC)
+	records := []model.Record{
+		rec("张三", "3", "202607241", t24),
+		rec("张三", "3", "202607231", t23),
+		rec("张三", "3", "202607221", t22),
+	}
+	// 无请假：2 次比较
+	none := func(model.Record) bool { return false }
+	if got := unchangedStreakExcludingLeave(records, none); got != 2 {
+		t.Fatalf("streak without leave = %d, want 2", got)
+	}
+	// 冻结最新一次比较（7/24 那条较新记录在请假中）：应为 1，且不中断连续
+	onLeave := func(r model.Record) bool { return r.BatchID == "202607241" }
+	if got := unchangedStreakExcludingLeave(records, onLeave); got != 1 {
+		t.Fatalf("streak freezing latest = %d, want 1", got)
+	}
+}
+
 func TestUnchangedPeopleEmptyStore(t *testing.T) {
 	s := newTestStore(t, nil)
 	batchID, people := s.UnchangedPeople()
