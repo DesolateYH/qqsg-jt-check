@@ -349,6 +349,32 @@
         </div>
       </section>
 
+      <!-- Leave Panel -->
+      <section id="section-leave">
+        <div class="panel panel--collapsible open">
+          <div class="panel-header" onclick="this.parentElement.classList.toggle('open')">
+            <h3>请假管理</h3>
+            <span class="collapse-icon">&#9660;</span>
+          </div>
+          <div class="panel-body">
+            <div style="display:flex;gap:8px;align-items:end;flex-wrap:wrap;">
+              <div class="form-group" style="margin-bottom:0;">
+                <label class="form-label">角色名</label>
+                <input id="leaveName" class="form-input" style="width:200px;" placeholder="输入角色名" />
+              </div>
+              <div class="form-group" style="margin-bottom:0;">
+                <label class="form-label">请假天数</label>
+                <input id="leaveDays" type="number" min="1" step="1" class="form-input" style="width:120px;" placeholder="例如 3" />
+              </div>
+              <button id="btnAddLeave" class="btn btn-primary">请假</button>
+            </div>
+            <div class="text-muted mt-sm">请假从今天（北京时间）开始；保存后将在下次“推送到QQ群”后生效。</div>
+            <div id="leaveList" class="mt-sm"></div>
+            <div id="leaveStatus" class="text-muted mt-sm"></div>
+          </div>
+        </div>
+      </section>
+
       <!-- Data Table Section -->
       <section id="section-table">
         <!-- Toolbar -->
@@ -1118,6 +1144,63 @@ document.getElementById('btnSubmitAdd').onclick = submitManualAdd;
 detailModal.addEventListener('click', e => { if (e.target === detailModal) closeDetail(); });
 editModal.addEventListener('click', e => { if (e.target === editModal) closeEdit(); });
 addModal.addEventListener('click', e => { if (e.target === addModal) closeAdd(); });
+
+/* === Leave === */
+async function loadLeaves() {
+  const box = document.getElementById('leaveList');
+  try {
+    const json = await apiJSON('/api/leaves');
+    const items = (json.data && json.data.items) || [];
+    if (!items.length) {
+      box.innerHTML = '<span class="text-muted">当前无人请假</span>';
+      return;
+    }
+    box.innerHTML = items.map(it =>
+      `<div style="display:flex;gap:12px;align-items:center;padding:4px 0;">
+         <span style="min-width:160px;">${it.name}</span>
+         <span class="text-muted">剩余 ${it.remaining} 天（${it.start} ~ ${it.end}）</span>
+         <button class="btn btn-danger" data-leave-cancel="${encodeURIComponent(it.name)}">取消</button>
+       </div>`
+    ).join('');
+    box.querySelectorAll('[data-leave-cancel]').forEach(btn => {
+      btn.onclick = () => cancelLeave(decodeURIComponent(btn.getAttribute('data-leave-cancel')));
+    });
+  } catch (e) {
+    box.innerHTML = '<span class="text-muted">加载请假列表失败: ' + e.message + '</span>';
+  }
+}
+
+async function cancelLeave(name) {
+  try {
+    const json = await apiJSON('/api/leaves', { method: 'DELETE', body: JSON.stringify({ name }) });
+    document.getElementById('leaveStatus').textContent = json.data && json.data.cancelled
+      ? `已取消 ${name} 的请假` : (json.data && json.data.message) || '未找到进行中的请假';
+  } catch (e) {
+    document.getElementById('leaveStatus').textContent = '取消失败: ' + e.message;
+  }
+  loadLeaves();
+}
+
+document.getElementById('btnAddLeave').onclick = async () => {
+  const name = document.getElementById('leaveName').value.trim();
+  const days = Number(document.getElementById('leaveDays').value.trim());
+  const status = document.getElementById('leaveStatus');
+  if (!name) { status.textContent = '请输入角色名'; return; }
+  if (!Number.isInteger(days) || days <= 0) { status.textContent = '请假天数必须为正整数'; return; }
+  try {
+    const json = await apiJSON('/api/leaves', { method: 'POST', body: JSON.stringify({ name, days }) });
+    if (json.code !== 0) { status.textContent = '登记失败: ' + json.msg; return; }
+    const d = json.data || {};
+    status.textContent = `已登记 ${d.name} 请假至 ${d.end}（剩余 ${d.remaining} 天）` + (d.warning ? `，注意：${d.warning}` : '');
+    document.getElementById('leaveName').value = '';
+    document.getElementById('leaveDays').value = '';
+  } catch (e) {
+    status.textContent = '登记失败: ' + e.message;
+  }
+  loadLeaves();
+};
+
+loadLeaves();
 
 /* === Push === */
 document.getElementById('pushURL').value = localStorage.getItem('pushURL') || '';

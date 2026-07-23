@@ -170,3 +170,32 @@ func TestHandleListAndCancelLeave(t *testing.T) {
 		t.Fatalf("cancel body = %s", w.Body.String())
 	}
 }
+
+// TestLeaveRoutesWiredThroughMountAPI drives the real mountAPI router (not
+// isolated handlers) end to end: POST a leave, confirm it lands in the export
+// that gets synced to remote, then GET it back through the /api group.
+func TestLeaveRoutesWiredThroughMountAPI(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	a := &App{store: newLeaveStore(t)}
+	r := gin.New()
+	a.mountAPI(r)
+
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/leaves", strings.NewReader(`{"name":"张三","days":3}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("POST status = %d, body = %s", w.Code, w.Body.String())
+	}
+
+	// 请假必须进入 ExportPersistedData —— 这是推送到远程的数据
+	if got := a.store.ExportPersistedData().Leaves; len(got) != 1 || got[0].Name != "张三" {
+		t.Fatalf("exported leaves = %+v, want 张三", got)
+	}
+
+	w = httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/leaves", nil))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "张三") {
+		t.Fatalf("GET /api/leaves body = %s", w.Body.String())
+	}
+}
