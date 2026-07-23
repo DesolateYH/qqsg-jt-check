@@ -2,9 +2,12 @@ package webapp
 
 import (
 	"errors"
+	"net/http"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/gin-gonic/gin"
 
 	"qqsg-jt-check/internal/model"
 )
@@ -97,4 +100,67 @@ func (s *Store) CancelLeave(name string, now time.Time) bool {
 		_ = s.saveLocked()
 	}
 	return changed
+}
+
+func (a *App) handleAddLeave(c *gin.Context) {
+	var req struct {
+		Name string `json:"name"`
+		Days int    `json:"days"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		fail(c, http.StatusBadRequest, 4001, "参数格式错误")
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		fail(c, http.StatusBadRequest, 4001, "角色名不能为空")
+		return
+	}
+	if req.Days <= 0 {
+		fail(c, http.StatusBadRequest, 4001, "请假天数必须为正整数")
+		return
+	}
+	now := time.Now()
+	lv, err := a.store.AddLeave(name, req.Days, now)
+	if err != nil {
+		fail(c, http.StatusInternalServerError, 5001, "保存失败: "+err.Error())
+		return
+	}
+	warning := ""
+	if !a.store.HasPerson(name) {
+		warning = "该角色名不在现有记录中，请确认名字是否正确"
+	}
+	AddUILog("已为 %s 登记请假 %d 天（%s ~ %s）", name, req.Days, lv.Start, lv.End)
+	ok(c, gin.H{
+		"name":      lv.Name,
+		"start":     lv.Start,
+		"end":       lv.End,
+		"remaining": lv.RemainingDays(now),
+		"warning":   warning,
+	})
+}
+
+func (a *App) handleListLeaves(c *gin.Context) {
+	ok(c, gin.H{"items": a.store.ListActiveLeaves(time.Now())})
+}
+
+func (a *App) handleCancelLeave(c *gin.Context) {
+	var req struct {
+		Name string `json:"name"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		fail(c, http.StatusBadRequest, 4001, "参数格式错误")
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		fail(c, http.StatusBadRequest, 4001, "角色名不能为空")
+		return
+	}
+	if !a.store.CancelLeave(name, time.Now()) {
+		ok(c, gin.H{"cancelled": false, "message": "未找到进行中的请假"})
+		return
+	}
+	AddUILog("已取消 %s 的请假", name)
+	ok(c, gin.H{"cancelled": true})
 }
