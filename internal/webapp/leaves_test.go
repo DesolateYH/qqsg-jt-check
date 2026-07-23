@@ -26,7 +26,7 @@ func newLeaveStore(t *testing.T) *Store {
 func TestAddLeaveAndListActive(t *testing.T) {
 	s := newLeaveStore(t)
 	now := time.Date(2026, 7, 24, 10, 0, 0, 0, model.Beijing)
-	if _, err := s.AddLeave("张三", 3, now); err != nil {
+	if _, err := s.AddLeave("张三", now, 3, now); err != nil {
 		t.Fatalf("add: %v", err)
 	}
 	views := s.ListActiveLeaves(now)
@@ -42,11 +42,11 @@ func TestAddLeaveAndListActive(t *testing.T) {
 func TestAddLeaveReplacesActiveWindow(t *testing.T) {
 	s := newLeaveStore(t)
 	now := time.Date(2026, 7, 24, 10, 0, 0, 0, model.Beijing)
-	if _, err := s.AddLeave("张三", 5, now); err != nil {
+	if _, err := s.AddLeave("张三", now, 5, now); err != nil {
 		t.Fatalf("add1: %v", err)
 	}
 	// 同一天再次请假 2 天，应替换：仅一个 active 窗口，剩余 2
-	if _, err := s.AddLeave("张三", 2, now); err != nil {
+	if _, err := s.AddLeave("张三", now, 2, now); err != nil {
 		t.Fatalf("add2: %v", err)
 	}
 	views := s.ListActiveLeaves(now)
@@ -55,10 +55,34 @@ func TestAddLeaveReplacesActiveWindow(t *testing.T) {
 	}
 }
 
+func TestAddLeaveBackdated(t *testing.T) {
+	s := newLeaveStore(t)
+	now := time.Date(2026, 7, 24, 10, 0, 0, 0, model.Beijing)
+	// 回溯到昨天(07-23)起 3 天 → [07-23, 07-26)
+	start := time.Date(2026, 7, 23, 0, 0, 0, 0, model.Beijing)
+	lv, err := s.AddLeave("张三", start, 3, now)
+	if err != nil {
+		t.Fatalf("add: %v", err)
+	}
+	if lv.Start != "2026-07-23" || lv.End != "2026-07-26" {
+		t.Fatalf("window = [%s,%s), want [2026-07-23,2026-07-26)", lv.Start, lv.End)
+	}
+	// 昨天的记录也落在窗口内
+	if _, on := model.LeaveFor(s.ExportPersistedData().Leaves, "张三",
+		time.Date(2026, 7, 23, 10, 0, 0, 0, time.UTC)); !on {
+		t.Fatalf("backdated leave should cover 2026-07-23")
+	}
+	// active 列表里剩余按“今天(07-24)”算 = 2
+	views := s.ListActiveLeaves(now)
+	if len(views) != 1 || views[0].Remaining != 2 {
+		t.Fatalf("views = %+v, want remaining 2 from today", views)
+	}
+}
+
 func TestCancelLeaveTruncates(t *testing.T) {
 	s := newLeaveStore(t)
 	now := time.Date(2026, 7, 24, 10, 0, 0, 0, model.Beijing)
-	if _, err := s.AddLeave("张三", 5, now); err != nil {
+	if _, err := s.AddLeave("张三", now, 5, now); err != nil {
 		t.Fatalf("add: %v", err)
 	}
 	// 第 2 天取消
@@ -84,7 +108,7 @@ func TestCancelLeaveTruncates(t *testing.T) {
 func TestExportIncludesLeaves(t *testing.T) {
 	s := newLeaveStore(t)
 	now := time.Date(2026, 7, 24, 10, 0, 0, 0, model.Beijing)
-	if _, err := s.AddLeave("张三", 3, now); err != nil {
+	if _, err := s.AddLeave("张三", now, 3, now); err != nil {
 		t.Fatalf("add: %v", err)
 	}
 	if got := s.ExportPersistedData().Leaves; len(got) != 1 || got[0].Name != "张三" {
@@ -131,6 +155,47 @@ func TestHandleAddLeave(t *testing.T) {
 	}
 }
 
+func TestHandleAddLeaveWithStartDate(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	a := newLeaveApp(t)
+	r := gin.New()
+	r.POST("/api/leaves", a.handleAddLeave)
+
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/leaves", strings.NewReader(`{"name":"张三","days":3,"start":"2026-07-23"}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		Data struct {
+			Start string `json:"start"`
+			End   string `json:"end"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if resp.Data.Start != "2026-07-23" || resp.Data.End != "2026-07-26" {
+		t.Fatalf("window = [%s,%s), want [2026-07-23,2026-07-26)", resp.Data.Start, resp.Data.End)
+	}
+}
+
+func TestHandleAddLeaveRejectsBadStartDate(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	a := newLeaveApp(t)
+	r := gin.New()
+	r.POST("/api/leaves", a.handleAddLeave)
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/leaves", strings.NewReader(`{"name":"张三","days":3,"start":"07/23/2026"}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400 for bad start date", w.Code)
+	}
+}
+
 func TestHandleAddLeaveRejectsBadDays(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	a := newLeaveApp(t)
@@ -148,7 +213,7 @@ func TestHandleAddLeaveRejectsBadDays(t *testing.T) {
 func TestHandleListAndCancelLeave(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	a := newLeaveApp(t)
-	if _, err := a.store.AddLeave("张三", 3, time.Now()); err != nil {
+	if _, err := a.store.AddLeave("张三", time.Now(), 3, time.Now()); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 	r := gin.New()

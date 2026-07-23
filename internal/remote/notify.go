@@ -26,7 +26,8 @@ type unchangedPerson struct {
 // UnchangedPeople returns the latest batch ID (the batch of the most recently
 // created record) and the people whose latest record is in that batch with a
 // count equal to their previous record's, sorted by streak desc then name asc.
-func (s *Store) UnchangedPeople() (string, []unchangedPerson) {
+// now is the report time (Beijing); the "请假剩余" number is counted from it.
+func (s *Store) UnchangedPeople(now time.Time) (string, []unchangedPerson) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -67,7 +68,13 @@ func (s *Store) UnchangedPeople() (string, []unchangedPerson) {
 		lv, onLeaveNow := model.LeaveFor(s.leaves, name, latest.CreatedAt)
 		remaining := 0
 		if onLeaveNow {
-			remaining = lv.RemainingDays(latest.CreatedAt)
+			// Count remaining from the report day so it matches intuition; if
+			// the report is sent after the window ended (stale in-window data),
+			// fall back to the record's day so it never shows 0/negative.
+			remaining = lv.RemainingDays(now)
+			if remaining <= 0 {
+				remaining = lv.RemainingDays(latest.CreatedAt)
+			}
 		}
 		people = append(people, unchangedPerson{
 			Name:           name,

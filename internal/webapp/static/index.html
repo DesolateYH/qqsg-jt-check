@@ -363,12 +363,16 @@
                 <input id="leaveName" class="form-input" style="width:200px;" placeholder="输入角色名" />
               </div>
               <div class="form-group" style="margin-bottom:0;">
+                <label class="form-label">起始日期</label>
+                <input id="leaveStart" type="date" class="form-input" style="width:160px;" />
+              </div>
+              <div class="form-group" style="margin-bottom:0;">
                 <label class="form-label">请假天数</label>
                 <input id="leaveDays" type="number" min="1" step="1" class="form-input" style="width:120px;" placeholder="例如 3" />
               </div>
               <button id="btnAddLeave" class="btn btn-primary">请假</button>
             </div>
-            <div class="text-muted mt-sm">请假从今天（北京时间）开始；保存后将在下次“推送到QQ群”后生效。</div>
+            <div class="text-muted mt-sm">起始日期默认今天（北京时间），可往前选以覆盖较早的 OCR 批次；剩余天数按“今天”计算。保存后将在下次“推送到QQ群”后生效。</div>
             <div id="leaveList" class="mt-sm"></div>
             <div id="leaveStatus" class="text-muted mt-sm"></div>
           </div>
@@ -1181,19 +1185,28 @@ async function cancelLeave(name) {
   loadLeaves();
 }
 
+function leaveTodayStr() {
+  const d = new Date();
+  const p = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+document.getElementById('leaveStart').value = leaveTodayStr();
+
 document.getElementById('btnAddLeave').onclick = async () => {
   const name = document.getElementById('leaveName').value.trim();
   const days = Number(document.getElementById('leaveDays').value.trim());
+  const start = document.getElementById('leaveStart').value.trim();
   const status = document.getElementById('leaveStatus');
   if (!name) { status.textContent = '请输入角色名'; return; }
   if (!Number.isInteger(days) || days <= 0) { status.textContent = '请假天数必须为正整数'; return; }
   try {
-    const json = await apiJSON('/api/leaves', { method: 'POST', body: JSON.stringify({ name, days }) });
+    const json = await apiJSON('/api/leaves', { method: 'POST', body: JSON.stringify({ name, days, start }) });
     if (json.code !== 0) { status.textContent = '登记失败: ' + json.msg; return; }
     const d = json.data || {};
-    status.textContent = `已登记 ${d.name} 请假至 ${d.end}（剩余 ${d.remaining} 天）` + (d.warning ? `，注意：${d.warning}` : '');
+    status.textContent = `已登记 ${d.name} 请假 ${d.start} ~ ${d.end}（剩余 ${d.remaining} 天）` + (d.warning ? `，注意：${d.warning}` : '');
     document.getElementById('leaveName').value = '';
     document.getElementById('leaveDays').value = '';
+    document.getElementById('leaveStart').value = leaveTodayStr();
   } catch (e) {
     status.textContent = '登记失败: ' + e.message;
   }
