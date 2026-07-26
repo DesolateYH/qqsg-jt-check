@@ -413,9 +413,39 @@ func runAutomation() (string, image.Image, error) {
 	fmt.Println("\n--- Starting Long Screenshot Capture ---")
 	fmt.Println("The program will now scroll and capture. Press 'Ctrl+C' to stop manually if needed.")
 	webapp.AddUILog("滚动截图开始")
-	time.Sleep(1 * time.Second)
 
 	const maxPages = 20
+
+	// The cursor is parked on the header row once for the whole run, not once
+	// per page. Keeping it off the rows is what stops a hover-highlighted row
+	// from landing in a captured frame (a highlight sits at a fixed screen
+	// position instead of moving with the content, which poisons overlap
+	// matching between pages), but parking and restoring inside every capture
+	// yanked the pointer out from under the user ~40 times per run. It also
+	// could not restore the position exactly: robotgo's Location() multiplies
+	// by the foreground window's DPI scale while Move() divides by it, so each
+	// round trip truncates, and a focus change between the two calls rescales
+	// the position outright.
+	homeX, homeY := robotgo.Location()
+	cursorParked := true
+	restoreCursor := func() {
+		if !cursorParked {
+			return
+		}
+		cursorParked = false
+		robotgo.Move(homeX, homeY)
+	}
+	robotgo.Move(tableRect.X+tableRect.W/2, tableRect.Y-15)
+	defer restoreCursor()
+
+	// Some list widgets only route the wheel to the list while the pointer is
+	// inside it, in which case scrolling from the header row does nothing and
+	// page 2 comes back identical to page 1. Fall back to scrolling from the
+	// click point — the spot the user already proved scrollable — and accept the
+	// highlighted row in the captures.
+	scrollFromHeader := true
+
+	time.Sleep(1 * time.Second)
 
 	var imagesList []image.Image
 	var prevImg image.Image
@@ -439,6 +469,14 @@ func runAutomation() (string, image.Image, error) {
 		pageImg = removeGap(pageImg, col1Width, col2Width)
 
 		if prevImg != nil && sameImage(prevImg, pageImg) {
+			if scrollFromHeader && len(imagesList) == 1 {
+				fmt.Println("Scrolling from the header row had no effect, falling back to the click point.")
+				webapp.AddUILog("标题行滚轮无效，改回在点击位置滚动")
+				scrollFromHeader = false
+				restoreCursor()
+				scrollOnePage()
+				continue
+			}
 			fmt.Println("Reached bottom, no new content detected.")
 			webapp.AddUILog("检测到已到底部，停止翻页")
 			break
@@ -454,13 +492,11 @@ func runAutomation() (string, image.Image, error) {
 
 		// Scroll multiple times between captures
 		if i < maxPages-1 {
-			for s := 0; s < scrollTimesPerPage; s++ {
-				robotgo.Scroll(0, scrollStep)
-				time.Sleep(time.Duration(scrollDelayMs) * time.Millisecond)
-			}
-			time.Sleep(time.Duration(captureDelayMs) * time.Millisecond)
+			scrollOnePage()
 		}
 	}
+
+	restoreCursor()
 
 	if len(imagesList) == 0 {
 		fmt.Println("No images captured.")
@@ -513,17 +549,23 @@ func cropLeftColumn(img image.Image, col1Width int) image.Image {
 	return leftImg
 }
 
+// scrollOnePage sends one page worth of wheel notches at the current cursor
+// position and waits for the list to settle. It never moves the cursor:
+// robotgo.Scroll only emits MOUSEEVENTF_WHEEL with a zero dx/dy, so the wheel
+// lands on whatever the pointer already sits on.
+func scrollOnePage() {
+	for s := 0; s < scrollTimesPerPage; s++ {
+		robotgo.Scroll(0, scrollStep)
+		time.Sleep(time.Duration(scrollDelayMs) * time.Millisecond)
+	}
+	time.Sleep(time.Duration(captureDelayMs) * time.Millisecond)
+}
+
 // captureStablePage captures the table area, re-capturing until two
 // consecutive frames match, so a frame caught mid scroll-animation is never
-// handed to the stitcher. The cursor is parked on the header row during the
-// grab: a hover-highlighted row sits at a fixed screen position instead of
-// moving with the content, which poisons overlap matching between pages.
+// handed to the stitcher. It deliberately leaves the cursor alone; runAutomation
+// parks it once for the whole run.
 func captureStablePage() (image.Image, error) {
-	mouseX, mouseY := robotgo.Location()
-	robotgo.Move(tableRect.X+tableRect.W/2, tableRect.Y-15)
-	defer robotgo.Move(mouseX, mouseY)
-	time.Sleep(150 * time.Millisecond)
-
 	img, err := robotgo.CaptureImg(tableRect.X, tableRect.Y, tableRect.W, tableRect.H)
 	if err != nil {
 		return nil, err
