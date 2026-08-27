@@ -117,13 +117,13 @@ func (s *Server) handleNotify(c *gin.Context) {
 		return
 	}
 
-	batchID, people := s.store.UnchangedPeople(time.Now().In(beijing))
-	msg := buildNotifyMessage(time.Now().In(beijing), batchID, people)
+	report := s.store.NotifyReport(time.Now().In(beijing))
+	msg := buildNotifyMessage(time.Now().In(beijing), report)
 	if err := s.napcat.SendGroupMsg(c.Request.Context(), req.GroupID, []napcat.Segment{napcat.TextSegment(msg)}); err != nil {
 		fail(c, http.StatusBadGateway, 5021, "发送群消息失败: "+err.Error())
 		return
 	}
-	ok(c, gin.H{"group_id": req.GroupID, "unchanged": len(people)})
+	ok(c, gin.H{"group_id": req.GroupID, "unchanged": len(report.Unchanged)})
 }
 
 // --- helpers ---
