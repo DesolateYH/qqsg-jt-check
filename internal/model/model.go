@@ -95,11 +95,11 @@ type OCRItem struct {
 }
 
 type NameAlias struct {
-	AliasName      string    `json:"alias_name"`
-	NormalizedName string    `json:"normalized_name"`
-	CanonicalName  string    `json:"canonical_name"`
-	HitCount       int       `json:"hit_count"`
-	LastScore      float64   `json:"last_score"`
+	AliasName      string  `json:"alias_name"`
+	NormalizedName string  `json:"normalized_name"`
+	CanonicalName  string  `json:"canonical_name"`
+	HitCount       int     `json:"hit_count"`
+	LastScore      float64 `json:"last_score"`
 	// Source records where an alias came from (e.g. "manual_correction" for
 	// online auto-reflow) so the offline CLI can roll back learned aliases.
 	Source    string    `json:"source,omitempty"`
