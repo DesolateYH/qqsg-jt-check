@@ -94,8 +94,8 @@ func TestNotifyQQValidatesInput(t *testing.T) {
 	a.pusher = NewPusher("", "", a.store)
 
 	for _, body := range []string{
-		`{"url":"","group_id":123}`,
 		`{"url":"http://127.0.0.1:1","group_id":0}`,
+		`{"url":"http://127.0.0.1:1","group_id":-1}`,
 	} {
 		req := httptest.NewRequest(http.MethodPost, "/api/notify", strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
@@ -103,6 +103,48 @@ func TestNotifyQQValidatesInput(t *testing.T) {
 		r.ServeHTTP(w, req)
 		if w.Code != http.StatusBadRequest {
 			t.Fatalf("body %s: status = %d, want 400", body, w.Code)
+		}
+	}
+}
+
+// 未填推送地址时，推送和群消息都应回退到内置默认地址，并带上默认 key。
+func TestEmptyURLFallsBackToDefaultRemote(t *testing.T) {
+	var calls []string
+	var gotKeys []string
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls = append(calls, r.URL.Path)
+		gotKeys = append(gotKeys, r.Header.Get("X-API-Key"))
+		_, _ = w.Write([]byte(`{"code":0,"msg":"ok","data":{"unchanged":0}}`))
+	}))
+	defer remote.Close()
+
+	oldURL, oldKey := defaultRemoteURL, defaultRemoteAPIKey
+	defaultRemoteURL, defaultRemoteAPIKey = remote.URL, "k1"
+	defer func() { defaultRemoteURL, defaultRemoteAPIKey = oldURL, oldKey }()
+
+	a, r := newTestApp(t)
+	a.pusher = NewPusher("", "", a.store)
+
+	for _, tc := range []struct{ path, body string }{
+		{"/api/push", `{"url":"","api_key":""}`},
+		{"/api/notify", `{"url":"  ","group_id":123}`},
+	} {
+		req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: status = %d, body = %s", tc.path, w.Code, w.Body.String())
+		}
+	}
+
+	want := []string{"/api/push", "/api/push", "/api/notify"}
+	if fmt.Sprint(calls) != fmt.Sprint(want) {
+		t.Fatalf("calls = %v, want %v", calls, want)
+	}
+	for i, k := range gotKeys {
+		if k != "k1" {
+			t.Fatalf("call %d (%s) X-API-Key = %q, want k1", i, calls[i], k)
 		}
 	}
 }

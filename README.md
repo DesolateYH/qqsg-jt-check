@@ -36,7 +36,7 @@ go run .
 
 接口：`POST /api/notify`，Body `{"group_id": 123456789}`，鉴权同 `/api/push`（`X-API-Key`）。
 
-本地页面用法：在"数据推送"面板填写推送地址、API Key 和 QQ 群号，点击"推送到QQ群"。本地会先同步数据到远程服务端，再由服务端组装消息并经 napcat 发送，保证群消息基于最新数据。
+本地页面用法：在"数据推送"面板填写 QQ 群号，点击"推送到QQ群"。推送地址留空时使用代码内置的 `http://example.com:1234`（API Key 为空，见 `internal/webapp/pusher.go` 的 `defaultRemoteURL`），填写则以填写的为准。本地会先同步数据到远程服务端，再由服务端组装消息并经 napcat 发送，保证群消息基于最新数据。
 
 #### 次数不足名单
 

@@ -148,6 +148,41 @@ func (a *App) handleUploadOCR(c *gin.Context) {
 	a.triggerPush()
 }
 
+// ocrResponse is a freshly stored Record plus a browser-fetchable URL for the
+// screenshot it came from, so the UI can show a preview right after recognise.
+type ocrResponse struct {
+	Record
+	ImageURL string `json:"image_url,omitempty"`
+}
+
+// imageURLFor maps a stored screenshot path to the "screenshots/…", "uploads/…"
+// or "root/…" form that GET /api/image accepts. The screenshot service stores
+// absolute paths, which that endpoint rejects. Returns "" when the file lies
+// outside the served directories.
+func (a *App) imageURLFor(stored string) string {
+	if stored == "" {
+		return ""
+	}
+	baseDir := filepath.Dir(filepath.Dir(a.dataPath))
+	dataDir := filepath.Dir(a.dataPath)
+	abs := stored
+	if !filepath.IsAbs(abs) {
+		abs = filepath.Join(baseDir, filepath.FromSlash(abs))
+	}
+	abs = filepath.Clean(abs)
+
+	if rel, err := filepath.Rel(dataDir, abs); err == nil {
+		slashRel := filepath.ToSlash(rel)
+		if strings.HasPrefix(slashRel, "screenshots/") || strings.HasPrefix(slashRel, "uploads/") {
+			return slashRel
+		}
+	}
+	if rel, err := filepath.Rel(baseDir, abs); err == nil && !strings.HasPrefix(filepath.ToSlash(rel), "../") {
+		return "root/" + filepath.ToSlash(rel)
+	}
+	return ""
+}
+
 func (a *App) handleOCR(c *gin.Context) {
 	AddUILog("开始执行截图并识别")
 	if legacyFn := getLegacyCaptureFunc(); legacyFn != nil {
@@ -177,7 +212,7 @@ func (a *App) handleOCR(c *gin.Context) {
 			return
 		}
 		AddUILog("识别完成：新增 %d 条记录", added)
-		ok(c, last)
+		ok(c, ocrResponse{Record: last, ImageURL: a.imageURLFor(last.ScreenshotPath)})
 		a.triggerPush()
 		return
 	}
@@ -202,7 +237,7 @@ func (a *App) handleOCR(c *gin.Context) {
 	}
 
 	AddUILog("识别完成：新增 %d 条记录", added)
-	ok(c, last)
+	ok(c, ocrResponse{Record: last, ImageURL: a.imageURLFor(last.ScreenshotPath)})
 	a.triggerPush()
 }
 
@@ -291,13 +326,81 @@ func (a *App) handleUpdate(c *gin.Context) {
 		fail(c, http.StatusBadRequest, 4002, "count不能小于0")
 		return
 	}
-	record, err := a.store.Update(id, strings.TrimSpace(req.Name), req.OCRText, req.Count)
+	old, found := a.store.Get(id)
+	newName := strings.TrimSpace(req.Name)
+
+	// Conservative auto-reflow: judged against the pre-edit roster, only for
+	// name-only edits, and only when the capture carries an engine raw_name.
+	var rawName string
+	autoApplied := false
+	if found {
+		nameChanged := newName != "" && newName != old.Name
+		welfareChanged := req.OCRText != "" && req.OCRText != old.OCRText
+		countChanged := req.Count >= 0 && req.Count != old.Count
+		if nameChanged && !welfareChanged && !countChanged {
+			rawName = captureRawName(a.dataPath, old.BatchID, id)
+			oldNorm := normalizeName(old.Name)
+			// Exclude the record's own current name: the misread raw_name has
+			// itself already been stored as a member (it is this very record),
+			// so counting it as "another member" would block all learning.
+			memberNorm := func(norm string) bool {
+				return norm != oldNorm && a.store.HasNormalizedMember(norm)
+			}
+			autoApplied = shouldAutoReflow(rawName, newName, memberNorm)
+		}
+	}
+
+	record, err := a.store.Update(id, newName, req.OCRText, req.Count)
 	if err != nil {
 		fail(c, http.StatusNotFound, 4041, "记录不存在")
 		return
 	}
+	if autoApplied {
+		if err := a.store.AddAlias(rawName, newName, "manual_correction"); err != nil {
+			log.Printf("auto reflow alias failed: %v", err)
+		}
+		AddUILog("自动回灌别名：%q → %q（来源 manual_correction）", rawName, newName)
+	}
+	if found {
+		a.journalUpdate(id, old, newName, req, autoApplied)
+	}
 	ok(c, record)
 	a.triggerPush()
+}
+
+// journalUpdate records the field-level before→after of one edit. Each field is
+// logged only when it actually changed. Writes are best-effort: failures are
+// logged and never affect the response. autoApplied flags the name correction
+// that was also learned as an alias by the conservative reflow path.
+func (a *App) journalUpdate(id string, old Record, newName string, req updateReq, autoApplied bool) {
+	rawName := captureRawName(a.dataPath, old.BatchID, id)
+	logCorrection := func(c correction) {
+		if err := appendCorrection(a.dataPath, c); err != nil {
+			log.Printf("append correction failed: %v", err)
+		}
+	}
+
+	if newName != "" && newName != old.Name {
+		logCorrection(correction{
+			TS: time.Now(), BatchID: old.BatchID, RecordID: id,
+			Field: "name", Before: old.Name, After: newName,
+			Source: "edit", RawName: rawName, AutoApplied: autoApplied,
+		})
+	}
+	if req.OCRText != "" && req.OCRText != old.OCRText {
+		logCorrection(correction{
+			TS: time.Now(), BatchID: old.BatchID, RecordID: id,
+			Field: "ocr_text", Before: old.OCRText, After: req.OCRText,
+			Source: "edit", RawName: rawName,
+		})
+	}
+	if req.Count >= 0 && req.Count != old.Count {
+		logCorrection(correction{
+			TS: time.Now(), BatchID: old.BatchID, RecordID: id,
+			Field: "count", Before: strconv.Itoa(old.Count), After: strconv.Itoa(req.Count),
+			Source: "edit", RawName: rawName,
+		})
+	}
 }
 
 func (a *App) handleBatchDelete(c *gin.Context) {
@@ -306,9 +409,26 @@ func (a *App) handleBatchDelete(c *gin.Context) {
 		fail(c, http.StatusBadRequest, 4001, "请求参数错误")
 		return
 	}
+	// Snapshot the records before deletion so the journal can record what was
+	// removed; after DeleteBatch they are gone.
+	olds := make([]Record, 0, len(req.IDs))
+	for _, id := range req.IDs {
+		if old, found := a.store.Get(id); found {
+			olds = append(olds, old)
+		}
+	}
 	if err := a.store.DeleteBatch(req.IDs); err != nil {
 		fail(c, http.StatusInternalServerError, 5004, "批量删除失败")
 		return
+	}
+	for _, old := range olds {
+		if err := appendCorrection(a.dataPath, correction{
+			TS: time.Now(), BatchID: old.BatchID, RecordID: old.ID,
+			Field: "row", Before: old.Name + "|" + old.OCRText, After: "",
+			Source: "delete",
+		}); err != nil {
+			log.Printf("append correction failed: %v", err)
+		}
 	}
 	ok(c, gin.H{"deleted": len(req.IDs)})
 	a.triggerPush()
@@ -343,6 +463,11 @@ func (a *App) handleClearAll(c *gin.Context) {
 		fail(c, http.StatusInternalServerError, 5006, "清空数据失败")
 		return
 	}
+	if err := appendCorrection(a.dataPath, correction{
+		TS: time.Now(), Field: "all", Source: "clear_all",
+	}); err != nil {
+		log.Printf("append correction failed: %v", err)
+	}
 	AddUILog("已执行一键清空全部数据")
 	ok(c, gin.H{"cleared": true})
 	a.triggerPush()
@@ -365,6 +490,12 @@ func (a *App) handleClearBatch(c *gin.Context) {
 	if err != nil {
 		fail(c, http.StatusInternalServerError, 5006, "清空批次数据失败")
 		return
+	}
+	if err := appendCorrection(a.dataPath, correction{
+		TS: time.Now(), BatchID: req.BatchID, Field: "batch", Before: req.BatchID,
+		Source: "clear_batch",
+	}); err != nil {
+		log.Printf("append correction failed: %v", err)
 	}
 	AddUILog("已清空批次 %s，共删除 %d 条记录", req.BatchID, deleted)
 	ok(c, gin.H{"deleted": deleted, "batch": req.BatchID})
@@ -620,6 +751,15 @@ func (a *App) handleManualAdd(c *gin.Context) {
 	if err != nil {
 		fail(c, http.StatusInternalServerError, 5003, "保存识别记录失败")
 		return
+	}
+	ocrText := strings.TrimSpace(req.OCRText)
+	for _, c := range []correction{
+		{TS: time.Now(), BatchID: record.BatchID, RecordID: record.ID, Field: "name", After: name, Source: "manual_add"},
+		{TS: time.Now(), BatchID: record.BatchID, RecordID: record.ID, Field: "ocr_text", After: ocrText, Source: "manual_add"},
+	} {
+		if err := appendCorrection(a.dataPath, c); err != nil {
+			log.Printf("append correction failed: %v", err)
+		}
 	}
 	AddUILog("手动新增记录：%s，count=%d", record.Name, record.Count)
 	ok(c, record)

@@ -100,7 +100,10 @@ type NameAlias struct {
 	CanonicalName  string    `json:"canonical_name"`
 	HitCount       int       `json:"hit_count"`
 	LastScore      float64   `json:"last_score"`
-	UpdatedAt      time.Time `json:"updated_at"`
+	// Source records where an alias came from (e.g. "manual_correction" for
+	// online auto-reflow) so the offline CLI can roll back learned aliases.
+	Source    string    `json:"source,omitempty"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 type MergeAudit struct {

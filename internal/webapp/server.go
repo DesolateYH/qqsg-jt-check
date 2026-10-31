@@ -134,6 +134,7 @@ func (a *App) mountAPI(r *gin.Engine) {
 		api.POST("/records/clear", a.handleClearAll)
 		api.POST("/records/clear-batch", a.handleClearBatch)
 		api.GET("/records/batch-counts", a.handleBatchCounts)
+		api.POST("/records/verify-batch", a.handleVerifyBatch)
 		api.PUT("/records/:id", a.handleUpdate)
 		api.DELETE("/records/batch", a.handleBatchDelete)
 		api.POST("/records/batch/reset", a.handleBatchReset)
@@ -226,26 +227,16 @@ func (a *App) handleManualPush(c *gin.Context) {
 	}
 	_ = c.ShouldBindJSON(&req)
 
-	url := strings.TrimSpace(req.URL)
-	if url != "" {
-		data := a.store.ExportPersistedData()
-		if err := a.pusher.PushTo(url, req.APIKey); err != nil {
-			log.Printf("manual push to %s failed: %v", url, err)
-			AddUILog("推送失败: %v", err)
-			fail(c, http.StatusInternalServerError, 5010, "推送失败: "+err.Error())
-			return
-		}
-		AddUILog("数据已推送到 %s (records=%d)", url, len(data.Records))
-		ok(c, gin.H{"pushed": true, "records": len(data.Records), "aliases": len(data.Aliases)})
-		return
-	}
-
-	if err := a.pusher.Push(); err != nil {
-		log.Printf("manual push failed: %v", err)
+	url, apiKey := resolveRemote(req.URL, req.APIKey)
+	data := a.store.ExportPersistedData()
+	if err := a.pusher.PushTo(url, apiKey); err != nil {
+		log.Printf("manual push to %s failed: %v", url, err)
+		AddUILog("推送失败: %v", err)
 		fail(c, http.StatusInternalServerError, 5010, "推送失败: "+err.Error())
 		return
 	}
-	ok(c, gin.H{"pushed": true})
+	AddUILog("数据已推送到 %s (records=%d)", url, len(data.Records))
+	ok(c, gin.H{"pushed": true, "records": len(data.Records), "aliases": len(data.Aliases)})
 }
 
 func (a *App) triggerPush() {

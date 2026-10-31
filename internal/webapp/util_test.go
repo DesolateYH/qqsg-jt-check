@@ -35,6 +35,9 @@ func TestParseOCRRecordsWithBoxes(t *testing.T) {
 	}
 }
 
+// A non-digit cell sitting in the count column is not a missing count - it is
+// either a header row or a misread we must not guess about, so the row is still
+// dropped.
 func TestParseOCRRecordsWithBoxesSkipsRowsWithoutDigit(t *testing.T) {
 	items := []OCRItem{
 		{Text: "张三", Confidence: 0.95, Box: mkRect(50, 40, 130, 60)},
@@ -43,6 +46,91 @@ func TestParseOCRRecordsWithBoxesSkipsRowsWithoutDigit(t *testing.T) {
 	got := ParseOCRRecordsWithBoxes(items)
 	if len(got) != 0 {
 		t.Errorf("expected no records (no digit box in row), got %v", got)
+	}
+}
+
+// 2026-08-05：腾讯云把第 7/14/16 行的名字读得很准（conf 1.00）却一个数字都没返回，
+// 这三行被整行丢掉，73 人只入库 70 条，且没有任何日志。名字读到了就说明这一行是人，
+// 数字空着也要留下来。
+func TestParseOCRRecordsWithBoxesKeepsRowWhoseCountWentUnread(t *testing.T) {
+	items := []OCRItem{
+		{Text: "嫣然", Confidence: 1.00, Box: mkRect(20, 186, 76, 200)},
+		{Text: "9", Confidence: 0.97, Box: mkRect(128, 187, 137, 199)},
+		// 数字列里什么都没读到的一行
+		{Text: "坠洛王者", Confidence: 1.00, Box: mkRect(20, 213, 76, 227)},
+		{Text: "J绝世YY", Confidence: 1.00, Box: mkRect(20, 241, 76, 255)},
+		{Text: "9", Confidence: 0.96, Box: mkRect(128, 242, 137, 254)},
+	}
+	got := ParseOCRRecordsWithBoxes(items)
+	want := []struct{ Name, Count string }{
+		{"嫣然", "9"},
+		{"坠洛王者", ""},
+		{"J绝世YY", "9"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %d records %+v, want %d", len(got), got, len(want))
+	}
+	for i, w := range want {
+		if got[i].Name != w.Name || got[i].Count != w.Count {
+			t.Errorf("row %d: got (%q,%q), want (%q,%q)", i, got[i].Name, got[i].Count, w.Name, w.Count)
+		}
+	}
+}
+
+// 2026-09-07：整页只丢了两行，两行的死因一模一样——名字读得好好的（conf 1.00），
+// 数字列里却蹲着一个把数字读糊了的单字（"9"→"己" conf 0.45、"8"→"a" conf 0.46）。
+// 那一格既然不是数字，这一行就被整行扔了。读糊的数字不是"这行不是人"的证据。
+func TestParseOCRRecordsWithBoxesKeepsRowWhoseCountCameBackAsGarbledGlyph(t *testing.T) {
+	items := []OCRItem{
+		{Text: "北風", Confidence: 1.00, Box: mkRect(25, 489, 60, 502)},
+		{Text: "10", Confidence: 1.00, Box: mkRect(126, 488, 139, 501)},
+		// "9" 被读成了 "己"，正好落在数字列里
+		{Text: "壹芹亿个嘤嘤怪", Confidence: 1.00, Box: mkRect(0, 516, 85, 530)},
+		{Text: "己", Confidence: 0.45, Box: mkRect(129, 517, 136, 529)},
+		{Text: "意知卿卿", Confidence: 1.00, Box: mkRect(18, 599, 66, 612)},
+		{Text: "8", Confidence: 0.65, Box: mkRect(130, 600, 136, 612)},
+	}
+	got := ParseOCRRecordsWithBoxes(items)
+	want := []struct{ Name, Count string }{
+		{"北風", "10"},
+		{"壹芹亿个嘤嘤怪", ""},
+		{"意知卿卿", "8"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %d records %+v, want %d", len(got), got, len(want))
+	}
+	for i, w := range want {
+		if got[i].Name != w.Name || got[i].Count != w.Count {
+			t.Errorf("row %d: got (%q,%q), want (%q,%q)", i, got[i].Name, got[i].Count, w.Name, w.Count)
+		}
+	}
+}
+
+// 反过来，横跨整行的文字（截图顶上的时间戳、面板表头）压在数字列上时，
+// 那不是读糊的数字，这一行照旧不要。
+func TestParseOCRRecordsWithBoxesStillDropsWideNonDigitRows(t *testing.T) {
+	items := []OCRItem{
+		{Text: "2026-09-07 00:00:53", Confidence: 1.00, Box: mkRect(9, 9, 158, 25)},
+		{Text: "北風", Confidence: 1.00, Box: mkRect(25, 489, 60, 502)},
+		{Text: "10", Confidence: 1.00, Box: mkRect(126, 488, 139, 501)},
+		{Text: "意知卿卿", Confidence: 1.00, Box: mkRect(18, 599, 66, 612)},
+		{Text: "8", Confidence: 0.65, Box: mkRect(130, 600, 136, 612)},
+	}
+	got := ParseOCRRecordsWithBoxes(items)
+	if len(got) != 2 {
+		t.Fatalf("got %d records %+v, want just the two data rows", len(got), got)
+	}
+}
+
+// Without a single successfully parsed row there is no way to tell where the
+// count column is, so nothing is rescued and the flat-text fallback still runs.
+func TestParseOCRRecordsWithBoxesNeedsOneGoodRowToRescueOthers(t *testing.T) {
+	items := []OCRItem{
+		{Text: "坠洛王者", Confidence: 1.00, Box: mkRect(20, 213, 76, 227)},
+		{Text: "青涩大男孩", Confidence: 1.00, Box: mkRect(20, 241, 76, 255)},
+	}
+	if got := ParseOCRRecordsWithBoxes(items); len(got) != 0 {
+		t.Errorf("expected no records without a count column to anchor on, got %+v", got)
 	}
 }
 

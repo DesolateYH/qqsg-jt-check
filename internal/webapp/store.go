@@ -235,6 +235,19 @@ func (s *Store) AddWithBatch(batchID, name, ocrText, screenshotPath string, cust
 	return record, nil
 }
 
+// Get returns the record with the given ID.
+func (s *Store) Get(id string) (Record, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	for i := range s.records {
+		if s.records[i].ID == id {
+			return s.records[i], true
+		}
+	}
+	return Record{}, false
+}
+
 func (s *Store) List(q ListQuery) ListResult {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -544,6 +557,44 @@ func (s *Store) MatchKnownName(name string, minScore float64) string {
 	return name
 }
 
+// RosterSnapshot captures the current roster - the known names and a shallow
+// copy of the alias table - for the capture sidecar. Replaying a capture later
+// reconstructs exactly the roster the online recognizer matched against.
+func (s *Store) RosterSnapshot() rosterSnapshot {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	names := make([]string, 0, len(s.nameCounter))
+	for name := range s.nameCounter {
+		if strings.TrimSpace(name) == "" {
+			continue
+		}
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	aliases := make(map[string]NameAlias, len(s.aliases))
+	for k, v := range s.aliases {
+		aliases[k] = v
+	}
+	return rosterSnapshot{Names: names, Aliases: aliases}
+}
+
+// RecordsByBatchID returns every record captured in one batch, in insertion
+// order.
+func (s *Store) RecordsByBatchID(batchID string) []Record {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	out := make([]Record, 0, 8)
+	for i := range s.records {
+		if s.records[i].BatchID == batchID {
+			out = append(out, s.records[i])
+		}
+	}
+	return out
+}
+
 // DistinctBatchIDs returns all distinct batch IDs, newest first.
 func (s *Store) DistinctBatchIDs() []string {
 	s.mu.RLock()
@@ -769,6 +820,13 @@ func (s *Store) resolveCanonicalNameLocked(rawName string) (string, string, floa
 }
 
 func (s *Store) upsertAliasLocked(aliasName, canonicalName string, score float64) {
+	s.upsertAliasWithSourceLocked(aliasName, canonicalName, score, "")
+}
+
+// upsertAliasWithSourceLocked is upsertAliasLocked plus a provenance tag. The
+// source is only recorded when non-empty so the existing auto-merge callers
+// (which pass "") do not clobber a source stamped by the reflow path.
+func (s *Store) upsertAliasWithSourceLocked(aliasName, canonicalName string, score float64, source string) {
 	aliasName = strings.TrimSpace(aliasName)
 	canonicalName = strings.TrimSpace(canonicalName)
 	if aliasName == "" || canonicalName == "" {
@@ -786,6 +844,9 @@ func (s *Store) upsertAliasLocked(aliasName, canonicalName string, score float64
 		existing.CanonicalName = canonicalName
 		existing.LastScore = score
 		existing.UpdatedAt = now
+		if source != "" {
+			existing.Source = source
+		}
 		s.aliases[norm] = existing
 	} else {
 		s.aliases[norm] = NameAlias{
@@ -794,10 +855,64 @@ func (s *Store) upsertAliasLocked(aliasName, canonicalName string, score float64
 			CanonicalName:  canonicalName,
 			HitCount:       1,
 			LastScore:      score,
+			Source:         source,
 			UpdatedAt:      now,
 		}
 	}
 	s.aliasToCanonical[norm] = canonicalName
+}
+
+// AddAlias upserts an explicitly-learned alias and persists it immediately so
+// the next recognition run consumes it. source tags the alias (e.g.
+// "manual_correction") for later rollback by the offline CLI.
+func (s *Store) AddAlias(aliasName, canonicalName, source string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.upsertAliasWithSourceLocked(aliasName, canonicalName, 1, source)
+	return s.saveLocked()
+}
+
+// HasNormalizedMember reports whether any roster member's name normalizes to
+// norm. Used by the conservative reflow guard to avoid downgrading a real
+// person into an alias.
+func (s *Store) HasNormalizedMember(norm string) bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if norm == "" {
+		return false
+	}
+	for candidate := range s.nameCounter {
+		if normalizeName(candidate) == norm {
+			return true
+		}
+	}
+	return false
+}
+
+// DeleteAliasesBySource removes every alias tagged with source (e.g.
+// "manual_correction") and persists the roster. The alias map is keyed by the
+// normalized alias name, which is also the key into aliasToCanonical, so both
+// indexes are dropped together. It returns how many aliases were removed so
+// the offline CLI can report a rollback; zero removals skip the write.
+func (s *Store) DeleteAliasesBySource(source string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	n := 0
+	for norm, alias := range s.aliases {
+		if alias.Source != source {
+			continue
+		}
+		delete(s.aliases, norm)
+		delete(s.aliasToCanonical, norm)
+		n++
+	}
+	if n == 0 {
+		return 0, nil
+	}
+	return n, s.saveLocked()
 }
 
 func (s *Store) appendAuditLocked(audit MergeAudit) {

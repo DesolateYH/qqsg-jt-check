@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -25,17 +24,13 @@ func (a *App) handleNotifyQQ(c *gin.Context) {
 		fail(c, http.StatusBadRequest, 4001, "参数格式错误")
 		return
 	}
-	url := strings.TrimRight(strings.TrimSpace(req.URL), "/")
-	if url == "" {
-		fail(c, http.StatusBadRequest, 4001, "推送地址不能为空")
-		return
-	}
+	url, apiKey := resolveRemote(req.URL, req.APIKey)
 	if req.GroupID <= 0 {
 		fail(c, http.StatusBadRequest, 4001, "群号必须为正整数")
 		return
 	}
 
-	if err := a.pusher.PushTo(url, req.APIKey); err != nil {
+	if err := a.pusher.PushTo(url, apiKey); err != nil {
 		AddUILog("群消息推送中止，数据同步失败: %v", err)
 		fail(c, http.StatusInternalServerError, 5010, "数据同步失败: "+err.Error())
 		return
@@ -52,8 +47,8 @@ func (a *App) handleNotifyQQ(c *gin.Context) {
 		return
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
-	if key := strings.TrimSpace(req.APIKey); key != "" {
-		httpReq.Header.Set("X-API-Key", key)
+	if apiKey != "" {
+		httpReq.Header.Set("X-API-Key", apiKey)
 	}
 
 	resp, err := notifyClient.Do(httpReq)

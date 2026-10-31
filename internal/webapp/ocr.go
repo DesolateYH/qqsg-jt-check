@@ -103,6 +103,9 @@ func (s *OCRService) ConfigureTencent(secretID, secretKey, region string) (bool,
 	if err != nil {
 		return false, err
 	}
+	// Surface the engine's own fallbacks (accurate-model re-reads and their
+	// failures) in the same UI log the operator already watches.
+	tc.Logf = AddUILog
 	s.mu.Lock()
 	s.tencent = tc
 	s.mu.Unlock()

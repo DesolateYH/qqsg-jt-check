@@ -354,3 +354,26 @@ func TestPeopleFilterByRecentUnchangedBatches(t *testing.T) {
 		t.Fatalf("expect total=1, got %v", data["total"])
 	}
 }
+
+// TestImageURLFor covers the mapping from a stored screenshot path (absolute,
+// as the screenshot service writes it) to the form GET /api/image accepts.
+func TestImageURLFor(t *testing.T) {
+	a, _ := newTestApp(t)
+	root := t.TempDir()
+	outside := t.TempDir()
+	a.dataPath = filepath.Join(root, "data", "records.json")
+
+	cases := []struct{ in, want string }{
+		{"", ""},
+		{filepath.Join(root, "data", "screenshots", "20261101_ab.png"), "screenshots/20261101_ab.png"},
+		{filepath.Join(root, "data", "uploads", "up.png"), "uploads/up.png"},
+		{filepath.Join(root, "20261101.png"), "root/20261101.png"},
+		{"20261101.png", "root/20261101.png"},
+		{filepath.Join(outside, "x.png"), ""},
+	}
+	for _, tc := range cases {
+		if got := a.imageURLFor(tc.in); got != tc.want {
+			t.Errorf("imageURLFor(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
