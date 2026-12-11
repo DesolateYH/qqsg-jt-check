@@ -29,6 +29,14 @@ type App struct {
 	pusher     *Pusher
 	pushCh     chan struct{}
 	settings   *SettingsStore
+	template   *TemplateStore
+}
+
+func (a *App) templateStore() *TemplateStore {
+	if a == nil {
+		return nil
+	}
+	return a.template
 }
 
 type OCRRecognizer interface {
@@ -49,6 +57,10 @@ func Run() error {
 
 	store := NewStore(dataPath)
 	settings := NewSettingsStore(filepath.Join(baseDir, "data", "settings.json"))
+	tplStore := NewTemplateStore(dataPath)
+	if err := tplStore.Load(); err != nil {
+		AddUILog("读取基准模板失败：%v", err)
+	}
 	app := &App{
 		store:      store,
 		ocr:        NewOCRService(os.Getenv("OCR_LANG")),
@@ -57,6 +69,7 @@ func Run() error {
 		pusher:     NewPusher(os.Getenv("REMOTE_URL"), os.Getenv("REMOTE_API_KEY"), store),
 		pushCh:     make(chan struct{}, 1),
 		settings:   settings,
+		template:   tplStore,
 	}
 	if err := app.store.Load(); err != nil {
 		return err
@@ -109,7 +122,11 @@ func (a *App) mountStatic(r *gin.Engine) {
 			c.String(http.StatusInternalServerError, "index not found")
 			return
 		}
-		c.Data(http.StatusOK, "text/html; charset=utf-8", content)
+		// 推送地址和 QQ 群号写死在代码里，页面只读展示，避免再次丢失或被误改。
+		html := strings.ReplaceAll(string(content), "{{PUSH_URL}}", defaultRemoteURL)
+		html = strings.ReplaceAll(html, "{{NOTIFY_GROUP_ID}}", strconv.FormatInt(defaultNotifyGroupID, 10))
+		html = strings.ReplaceAll(html, "{{NOTIFY_SECOND_GROUP_ID}}", strconv.FormatInt(secondNotifyGroupID, 10))
+		c.Data(http.StatusOK, "text/html; charset=utf-8", []byte(html))
 	})
 }
 
@@ -122,7 +139,15 @@ func (a *App) mountAPI(r *gin.Engine) {
 		api.PUT("/ocr/engine", a.handleSetOCREngine)
 		api.GET("/ocr/config", a.handleGetOCRConfig)
 		api.PUT("/ocr/config", a.handlePutOCRConfig)
+		api.GET("/ocr/health", a.handleGetOCRHealth)
 		api.POST("/upload", a.handleUploadOCR)
+		api.GET("/template", a.handleGetTemplate)
+		api.POST("/template/from-batch", a.handleTemplateFromBatch)
+		api.POST("/template/members", a.handleTemplateAddMember)
+		api.PUT("/template/members/:id", a.handleTemplateUpdateMember)
+		api.DELETE("/template/members/:id", a.handleTemplateDeleteMember)
+		api.DELETE("/template", a.handleTemplateClear)
+		api.GET("/template/crop/:file", a.handleServeTemplateCrop)
 		api.GET("/logs", a.handleLogs)
 		api.GET("/records", a.handleList)
 		api.GET("/people", a.handlePeople)
@@ -222,12 +247,12 @@ func fail(c *gin.Context, status, code int, msg string) {
 
 func (a *App) handleManualPush(c *gin.Context) {
 	var req struct {
-		URL    string `json:"url"`
 		APIKey string `json:"api_key"`
 	}
 	_ = c.ShouldBindJSON(&req)
 
-	url, apiKey := resolveRemote(req.URL, req.APIKey)
+	// 推送地址写死在代码里，忽略客户端传来的 url。
+	url, apiKey := fixedRemote(req.APIKey)
 	data := a.store.ExportPersistedData()
 	if err := a.pusher.PushTo(url, apiKey); err != nil {
 		log.Printf("manual push to %s failed: %v", url, err)

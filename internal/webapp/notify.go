@@ -12,11 +12,18 @@ import (
 
 var notifyClient = &http.Client{Timeout: 30 * time.Second}
 
+// defaultNotifyGroupID 是群 1：接收包含军团频道通知的完整消息。
+// secondNotifyGroupID 是群 2：接收去掉军团频道通知的同一份消息。
+// 两个群号都写死在代码里，页面不可编辑。
+const (
+	defaultNotifyGroupID int64 = 333833515
+	secondNotifyGroupID  int64 = 957922968
+)
+
 // handleNotifyQQ syncs local data to the remote server, then asks it to send
-// the unchanged-people message to a QQ group via napcat.
+// the unchanged-people message to one of the two fixed QQ groups via napcat.
 func (a *App) handleNotifyQQ(c *gin.Context) {
 	var req struct {
-		URL     string `json:"url"`
 		APIKey  string `json:"api_key"`
 		GroupID int64  `json:"group_id"`
 	}
@@ -24,9 +31,16 @@ func (a *App) handleNotifyQQ(c *gin.Context) {
 		fail(c, http.StatusBadRequest, 4001, "参数格式错误")
 		return
 	}
-	url, apiKey := resolveRemote(req.URL, req.APIKey)
-	if req.GroupID <= 0 {
-		fail(c, http.StatusBadRequest, 4001, "群号必须为正整数")
+	// 推送地址写死；群号只允许页面上那两个固定群。
+	url, apiKey := fixedRemote(req.APIKey)
+	groupID := req.GroupID
+	skipChannelNotice := false
+	switch groupID {
+	case defaultNotifyGroupID:
+	case secondNotifyGroupID:
+		skipChannelNotice = true
+	default:
+		fail(c, http.StatusBadRequest, 4001, "不支持的群号")
 		return
 	}
 
@@ -36,7 +50,7 @@ func (a *App) handleNotifyQQ(c *gin.Context) {
 		return
 	}
 
-	body, err := json.Marshal(gin.H{"group_id": req.GroupID})
+	body, err := json.Marshal(gin.H{"group_id": groupID, "skip_channel_notice": skipChannelNotice})
 	if err != nil {
 		fail(c, http.StatusInternalServerError, 5020, "构造请求失败: "+err.Error())
 		return
@@ -73,6 +87,6 @@ func (a *App) handleNotifyQQ(c *gin.Context) {
 		return
 	}
 
-	AddUILog("群消息已推送到 %s (group=%d)", url, req.GroupID)
+	AddUILog("群消息已推送到 %s (group=%d)", url, groupID)
 	ok(c, remoteResp.Data)
 }

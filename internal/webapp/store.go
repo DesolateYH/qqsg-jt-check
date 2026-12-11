@@ -235,6 +235,54 @@ func (s *Store) AddWithBatch(batchID, name, ocrText, screenshotPath string, cust
 	return record, nil
 }
 
+// AddWithBatchExact stores a record using the verbatim trimmed name without
+// running historical fuzzy resolution. Used when the baseline roster template
+// has already resolved (or flagged as out-of-template) the row, so dirty
+// historical records never pull template names off-target and out-of-template
+// noise never pollutes the alias table.
+func (s *Store) AddWithBatchExact(batchID, name, ocrText, screenshotPath string, customTime ...time.Time) (Record, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = "unknown"
+	}
+	now := time.Now()
+	if len(customTime) > 0 && !customTime[0].IsZero() {
+		now = customTime[0]
+	}
+	current := s.nameCounter[name]
+	current++
+	s.nameCounter[name] = current
+
+	record := Record{
+		ID:             model.NewID(),
+		Name:           name,
+		OCRText:        ocrText,
+		ScreenshotPath: screenshotPath,
+		Count:          current,
+		BatchID:        batchID,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}
+	s.records = append(s.records, record)
+	s.appendAuditLocked(MergeAudit{
+		ID:             model.NewID(),
+		CandidateName:  name,
+		NormalizedName: normalizeName(name),
+		MatchedName:    name,
+		Score:          1,
+		Decision:       "template_resolved",
+		Reason:         "template_exact",
+		CreatedAt:      now,
+	})
+	if err := s.saveLocked(); err != nil {
+		return Record{}, err
+	}
+	return record, nil
+}
+
 // Get returns the record with the given ID.
 func (s *Store) Get(id string) (Record, bool) {
 	s.mu.RLock()
@@ -937,4 +985,88 @@ func (s *Store) isUnchangedLocked(target Record, day int) bool {
 		}
 	}
 	return true
+}
+
+// RenameMember rewrites every stored record whose Name matches oldName to
+// newName, renumbers occurrence counts, re-points existing aliases, and
+// optionally records oldName as an alias of newName.
+func (s *Store) RenameMember(oldName, newName string, keepOldAsAlias bool) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	oldName = strings.TrimSpace(oldName)
+	newName = strings.TrimSpace(newName)
+	if oldName == "" || newName == "" || oldName == newName {
+		return 0, nil
+	}
+
+	updated := 0
+	for i := range s.records {
+		if strings.TrimSpace(s.records[i].Name) == oldName {
+			s.records[i].Name = newName
+			s.records[i].UpdatedAt = time.Now()
+			updated++
+		}
+	}
+
+	if updated > 0 {
+		s.renumberCountsLocked()
+		s.rebuildCounterLocked()
+	}
+
+	for norm, alias := range s.aliases {
+		if strings.TrimSpace(alias.CanonicalName) == oldName {
+			alias.CanonicalName = newName
+			alias.UpdatedAt = time.Now()
+			s.aliases[norm] = alias
+			s.aliasToCanonical[norm] = newName
+		}
+	}
+	if keepOldAsAlias {
+		s.upsertAliasWithSourceLocked(oldName, newName, 1, "template_rename")
+	}
+
+	if err := s.saveLocked(); err != nil {
+		return 0, err
+	}
+	return updated, nil
+}
+
+// LatestBatchWelfare returns a map of member Name -> parsed welfare count from
+// the chronologically newest batch in the store. Blank or non-numeric welfare
+// entries are omitted.
+func (s *Store) LatestBatchWelfare() map[string]int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	newest := ""
+	var at time.Time
+	for i := range s.records {
+		if s.records[i].BatchID == "" {
+			continue
+		}
+		if newest == "" || s.records[i].CreatedAt.After(at) {
+			newest = s.records[i].BatchID
+			at = s.records[i].CreatedAt
+		}
+	}
+	if newest == "" {
+		return nil
+	}
+	out := make(map[string]int)
+	for i := range s.records {
+		if s.records[i].BatchID != newest {
+			continue
+		}
+		name := strings.TrimSpace(s.records[i].Name)
+		if name == "" {
+			continue
+		}
+		n, ok := model.TryParseInt(strings.TrimSpace(s.records[i].OCRText))
+		if !ok || n < 0 {
+			continue
+		}
+		out[name] = n
+	}
+	return out
 }

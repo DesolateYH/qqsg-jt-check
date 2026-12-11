@@ -106,7 +106,8 @@ func (s *Server) handleNotify(c *gin.Context) {
 	}
 
 	var req struct {
-		GroupID int64 `json:"group_id"`
+		GroupID           int64 `json:"group_id"`
+		SkipChannelNotice bool  `json:"skip_channel_notice"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil || req.GroupID <= 0 {
 		fail(c, http.StatusBadRequest, 4001, "group_id 必须为正整数")
@@ -118,7 +119,11 @@ func (s *Server) handleNotify(c *gin.Context) {
 	}
 
 	report := s.store.NotifyReport(time.Now().In(beijing))
-	msg := buildNotifyMessage(time.Now().In(beijing), report)
+	build := buildNotifyMessage
+	if req.SkipChannelNotice {
+		build = buildNotifyMessageWithoutChannelNotice
+	}
+	msg := build(time.Now().In(beijing), report)
 	if err := s.napcat.SendGroupMsg(c.Request.Context(), req.GroupID, []napcat.Segment{napcat.TextSegment(msg)}); err != nil {
 		fail(c, http.StatusBadGateway, 5021, "发送群消息失败: "+err.Error())
 		return

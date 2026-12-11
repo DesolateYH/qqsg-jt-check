@@ -9,21 +9,20 @@ import (
 	"time"
 )
 
-// 手动推送/群消息推送未填地址时使用的 remote 服务（deploy/deploy-server.sh 部署，API_KEY 为空）。
-// 用 var 是为了测试里能替换成本地 httptest 地址。
+// 手动推送/群消息推送固定使用的 remote 服务（deploy/deploy-server.sh 部署，API_KEY 为空）。
+// 地址写死在代码里，页面不可编辑；用 var 是为了测试里能替换成本地 httptest 地址。
 var (
 	defaultRemoteURL    = "http://example.com:1234"
 	defaultRemoteAPIKey = ""
 )
 
-// resolveRemote 在未填写推送地址时回退到内置默认地址和 key。
-func resolveRemote(url, apiKey string) (string, string) {
-	url = strings.TrimRight(strings.TrimSpace(url), "/")
+// fixedRemote 返回写死的推送地址。运行时只允许提供 API Key，地址本身不可配置。
+func fixedRemote(apiKey string) (string, string) {
 	apiKey = strings.TrimSpace(apiKey)
-	if url == "" {
-		return defaultRemoteURL, defaultRemoteAPIKey
+	if apiKey == "" {
+		apiKey = defaultRemoteAPIKey
 	}
-	return url, apiKey
+	return defaultRemoteURL, apiKey
 }
 
 type Pusher struct {

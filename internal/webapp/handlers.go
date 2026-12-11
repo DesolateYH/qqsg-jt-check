@@ -126,7 +126,7 @@ func (a *App) handleUploadOCR(c *gin.Context) {
 		}
 	}
 
-	added, last, err := a.recognizeAndStore(img, savePath, customTime)
+	added, last, health, err := a.recognizeAndStoreWithHealth(img, savePath, customTime)
 	if err != nil {
 		AddUILog("OCR识别失败：%v", err)
 		fail(c, http.StatusBadGateway, 5007, "OCR识别失败")
@@ -144,6 +144,7 @@ func (a *App) handleUploadOCR(c *gin.Context) {
 		"added":    added,
 		"path":     savePath,
 		"ocr_text": last.OCRText,
+		"health":   health,
 	})
 	a.triggerPush()
 }
@@ -152,7 +153,8 @@ func (a *App) handleUploadOCR(c *gin.Context) {
 // screenshot it came from, so the UI can show a preview right after recognise.
 type ocrResponse struct {
 	Record
-	ImageURL string `json:"image_url,omitempty"`
+	ImageURL string             `json:"image_url,omitempty"`
+	Health   *BatchHealthReport `json:"health,omitempty"`
 }
 
 // imageURLFor maps a stored screenshot path to the "screenshots/…", "uploads/…"
@@ -199,10 +201,42 @@ func (a *App) handleOCR(c *gin.Context) {
 			fail(c, http.StatusBadGateway, 5002, "截图采集未返回图像")
 			return
 		}
-		added, last, err := a.recognizeAndStore(result.Image, result.ScreenshotPath, time.Time{})
+		pb1, err := a.prepareRecognition(result.Image, result.ScreenshotPath)
 		if err != nil {
 			log.Printf("legacy ocr failed: %v", err)
 			AddUILog("OCR失败：%v", err)
+			fail(c, http.StatusBadGateway, 5002, "OCR识别失败")
+			return
+		}
+		winner := pb1
+		if a.templateStore() != nil && a.templateStore().HasTemplate() && shouldRetryCapture(pb1.health) {
+			AddUILog("检测到疑似截图/识别异常（命中 %d/%d，模板外 %d，漏扫 %d，重复去重 %d，断层 %d），正在自动重新滚动截图 1 次...",
+				pb1.health.MatchedCount, pb1.health.TemplateTotal,
+				len(pb1.health.OutOfTemplate), len(pb1.health.MissingMembers),
+				len(pb1.health.DuplicatesRemoved), pb1.health.RowGaps)
+			result2, err2 := legacyFn()
+			if err2 == nil && result2.Image != nil {
+				if pb2, perr2 := a.prepareRecognition(result2.Image, result2.ScreenshotPath); perr2 == nil {
+					if isBetterCandidate(pb2.health, pb1.health) {
+						winner = pb2
+						AddUILog("自动重截择优：采用第 2 次截图（命中 %d/%d > 第 1 次 %d/%d）",
+							pb2.health.MatchedCount, pb2.health.TemplateTotal,
+							pb1.health.MatchedCount, pb1.health.TemplateTotal)
+					} else {
+						AddUILog("自动重截择优：保留第 1 次截图（命中 %d/%d vs 第 2 次 %d/%d）",
+							pb1.health.MatchedCount, pb1.health.TemplateTotal,
+							pb2.health.MatchedCount, pb2.health.TemplateTotal)
+					}
+					winner.health.RetriedCapture = true
+				}
+			} else if err2 != nil {
+				AddUILog("自动重截失败：%v，保留第 1 次结果", err2)
+			}
+		}
+		added, last, health, err := a.commitPreparedBatch(winner, time.Time{})
+		if err != nil {
+			log.Printf("legacy commit failed: %v", err)
+			AddUILog("OCR保存失败：%v", err)
 			fail(c, http.StatusBadGateway, 5002, "OCR识别失败")
 			return
 		}
@@ -212,7 +246,7 @@ func (a *App) handleOCR(c *gin.Context) {
 			return
 		}
 		AddUILog("识别完成：新增 %d 条记录", added)
-		ok(c, ocrResponse{Record: last, ImageURL: a.imageURLFor(last.ScreenshotPath)})
+		ok(c, ocrResponse{Record: last, ImageURL: a.imageURLFor(last.ScreenshotPath), Health: &health})
 		a.triggerPush()
 		return
 	}
@@ -468,7 +502,7 @@ func (a *App) handleClearAll(c *gin.Context) {
 	}); err != nil {
 		log.Printf("append correction failed: %v", err)
 	}
-	AddUILog("已执行一键清空全部数据")
+	AddUILog("已执行一键清空全部业务数据（基准模板已保留）")
 	ok(c, gin.H{"cleared": true})
 	a.triggerPush()
 }

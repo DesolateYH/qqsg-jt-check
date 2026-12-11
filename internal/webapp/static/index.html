@@ -138,6 +138,8 @@
     .form-input:hover, .form-select:hover { border-color: rgba(255,255,255,.22); }
     .form-input:focus, .form-select:focus { border-color: var(--accent); box-shadow: var(--ring); background: var(--surface); }
     .form-input::placeholder { color: var(--text-3); }
+    .form-input[readonly] { background: var(--surface-3); color: var(--text-2); cursor: not-allowed; }
+    .form-input[readonly]:hover, .form-input[readonly]:focus { border-color: var(--border-strong); box-shadow: none; background: var(--surface-3); }
     .form-select { appearance: none; -webkit-appearance: none; padding-right: 30px; cursor: pointer; background-image: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none' stroke='%236b7787' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 6l4 4 4-4'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 9px center; background-size: 14px; }
     .form-input[type="date"] { padding-right: 8px; }
     .form-input--file { padding: 5px 10px 5px 6px; height: auto; font-size: 12.5px; color: var(--text-2); }
@@ -278,6 +280,22 @@
     .gallery-modal-container { position: relative; overflow: hidden; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; cursor: grab; }
     .gallery-modal-container.dragging { cursor: grabbing; }
     .gallery-modal-container img { max-width: 90vw; max-height: 90vh; border-radius: var(--r); box-shadow: 0 24px 80px rgba(0,0,0,.7); transform-origin: center center; transition: transform .15s var(--ease); user-select: none; -webkit-user-drag: none; pointer-events: none; }
+
+    /* === Template & Health Bar === */
+    .badge--warn { background: var(--amber-soft); color: var(--amber); border-color: rgba(216,161,42,.3); }
+    .badge--ok { background: rgba(63,185,80,.13); color: var(--green); border-color: rgba(63,185,80,.28); }
+    .btn-xs { height: 22px; padding: 0 8px; font-size: 11.5px; }
+    .health-bar { margin-top: 14px; background: var(--surface-2); border: 1px solid var(--border-strong); border-radius: var(--r); padding: 12px 14px; }
+    .health-bar.has-issues { border-color: rgba(216,161,42,.42); }
+    .health-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+    .health-pills { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .health-details { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 8px; }
+    .health-group-title { font-size: 12px; font-weight: 600; color: var(--text-2); margin-bottom: 4px; }
+    .health-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+    .health-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; border-radius: var(--r-sm); background: var(--surface-3); border: 1px solid var(--border); font-size: 12px; }
+    .tpl-crop { display: inline-block; max-height: 24px; max-width: 140px; image-rendering: pixelated; background: #072431; padding: 2px 5px; border-radius: 4px; border: 1px solid var(--border); vertical-align: middle; }
+    .tpl-table-wrap { max-height: 360px; overflow: auto; }
+    .form-check { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text-2); cursor: pointer; margin-top: 6px; }
   </style>
 </head>
 <body>
@@ -298,6 +316,10 @@
       <a class="nav-item" onclick="scrollToSection('section-ocr')">
         <svg viewBox="0 0 24 24"><path d="M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z"/></svg>
         截图识别
+      </a>
+      <a class="nav-item" onclick="scrollToSection('section-template')">
+        <svg viewBox="0 0 24 24"><path d="M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-1 9h-4v4h-2v-4H9V9h4V5h2v4h4v2z"/></svg>
+        基准模板
       </a>
       <a class="nav-item" onclick="scrollToSection('section-gallery')">
         <svg viewBox="0 0 24 24"><path d="M22 16V4c0-1.1-.9-2-2-2H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2zm-11-4l2.03 2.71L16 11l4 5H8l3-4zM2 6v14c0 1.1.9 2 2 2h14v-2H4V6H2z"/></svg>
@@ -378,8 +400,53 @@
               <button id="btnOcrConfig" class="btn btn-ghost btn-sm">配置凭证</button>
               <span id="ocrEngineHint" class="text-hint"></span>
             </div>
+            <div id="healthBar" class="health-bar hidden"></div>
             <div class="preview-area">
               <img id="preview" class="preview-img" alt="截图预览" />
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Baseline Template Panel -->
+      <section id="section-template">
+        <div class="panel panel--collapsible">
+          <div class="panel-header" onclick="this.parentElement.classList.toggle('open')">
+            <div class="row-actions">
+              <h3>基准花名册模板</h3>
+              <span id="tplStatusBadge" class="badge badge--first">未设置</span>
+              <span id="tplSourceHint" class="text-hint"></span>
+            </div>
+            <span class="collapse-icon">&#9660;</span>
+          </div>
+          <div class="panel-body">
+            <div class="toolbar">
+              <div class="toolbar-left">
+                <select id="tplBatchSelect" class="form-select w-170">
+                  <option value="">选择批次...</option>
+                </select>
+                <button id="btnSetTplFromBatch" class="btn btn-primary">从该批次设为模板</button>
+                <button id="btnTplAddMember" class="btn btn-secondary">新增成员</button>
+              </div>
+              <div class="toolbar-right">
+                <input id="tplSearch" class="form-input w-160" placeholder="搜索模板成员..." />
+                <button id="btnTplClear" class="btn btn-danger">清空模板</button>
+              </div>
+            </div>
+            <div class="tpl-table-wrap mt-sm">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th class="th-static">名字截图</th>
+                    <th class="th-static">标准名</th>
+                    <th class="th-static">已知别名</th>
+                    <th class="th-static">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="tplTableBody">
+                  <tr><td colspan="4" class="empty-state">暂未设置基准模板，可选择批次一键生成</td></tr>
+                </tbody>
+              </table>
             </div>
           </div>
         </div>
@@ -429,8 +496,8 @@
           <div class="panel-body">
             <div class="form-grid">
               <div class="form-group mb-0">
-                <label class="form-label">推送地址</label>
-                <input id="pushURL" class="form-input form-input--full" placeholder="留空使用内置地址 http://example.com:1234" />
+                <label class="form-label">推送地址（固定）</label>
+                <input id="pushURL" class="form-input form-input--full" value="{{PUSH_URL}}" readonly title="已在代码中写死，不可修改" />
               </div>
               <div class="form-group mb-0">
                 <label class="form-label">API Key (可选)</label>
@@ -442,10 +509,19 @@
             </div>
             <div class="form-grid mt-sm">
               <div class="form-group mb-0">
-                <label class="form-label">QQ 群号</label>
-                <input id="notifyGroupID" class="form-input w-200" placeholder="例如 123456789" />
+                <label class="form-label">QQ 群号 1（固定）</label>
+                <div class="row-actions">
+                  <input id="notifyGroupID" class="form-input w-200" value="{{NOTIFY_GROUP_ID}}" readonly title="已在代码中写死，不可修改" />
+                  <button id="btnNotifyQQ" class="btn btn-primary">推送到群 1</button>
+                </div>
               </div>
-              <button id="btnNotifyQQ" class="btn btn-primary">推送到QQ群</button>
+              <div class="form-group mb-0">
+                <label class="form-label">QQ 群号 2（固定）</label>
+                <div class="row-actions">
+                  <input id="notifyGroupID2" class="form-input w-200" value="{{NOTIFY_SECOND_GROUP_ID}}" readonly title="已在代码中写死，不可修改" />
+                  <button id="btnNotifyQQ2" class="btn btn-primary">推送到群 2</button>
+                </div>
+              </div>
             </div>
             <div id="pushStatus" class="text-muted mt-sm"></div>
           </div>
@@ -658,6 +734,40 @@
     </div>
   </div>
 
+  <!-- Template Member Modal -->
+  <div id="templateMemberModal" class="modal-overlay">
+    <div class="modal modal--sm">
+      <div class="modal-head">
+        <h3 class="modal-title" id="tplModalTitle">编辑模板成员</h3>
+        <button id="btnCloseTplModal" class="btn btn-ghost btn-sm">关闭</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="tplMemberId" />
+        <div class="form-group">
+          <label class="form-label">标准角色名</label>
+          <input id="tplMemberName" class="form-input form-input--full" placeholder="输入正确的角色名" />
+        </div>
+        <div class="form-group">
+          <label class="form-label">已知 OCR 误读别名（用英文/中文逗号或换行分隔）</label>
+          <input id="tplMemberAliases" class="form-input form-input--full" placeholder="例如：指尖谈柔情, 宁采臣V" />
+        </div>
+        <div id="tplEditOptions" class="form-group hidden">
+          <label class="form-check">
+            <input type="checkbox" id="tplSyncRecords" checked />
+            同步更新当前已有记录中的旧名
+          </label>
+          <label class="form-check">
+            <input type="checkbox" id="tplKeepOldAlias" checked />
+            将旧名自动保留为别名
+          </label>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="btnSaveTplMember" class="btn btn-primary">保存</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Selection Box -->
   <div id="selectionBox" class="selection-box"></div>
 
@@ -676,6 +786,19 @@ let logTimer = null;
 let firstLogLoad = true;
 let currentDetailEncoded = '';
 let currentDetailDisplayName = '';
+const templateState = { active: false, sourceBatchId: '', members: [], nameSet: new Set() };
+let latestHealth = null;
+let healthExpanded = false;
+
+function escHtml(s) {
+  return String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+function escAttr(s) { return escHtml(s); }
 
 /* === Helpers === */
 function setStatus(text, type) {
@@ -815,19 +938,28 @@ function renderPeople(items) {
       ? `<span class="streak-hot">${streak}</span>`
       : `<span>${streak}</span>`;
     const escapedName = (row.name || '').replace(/'/g, "\\'").replace(/"/g, '&quot;');
+    const isOutOfTpl = templateState.active && !templateState.nameSet.has(row.name);
+    const isMissingWelfare = !(row.current_batch || '').trim();
+    const outBadge = isOutOfTpl
+      ? `<span class="badge badge--warn">模板外</span><button class="btn btn-ghost btn-xs" title="加入基准模板" onclick="quickAddToTemplate('${escAttr(row.name)}')">+模板</button>`
+      : '';
+    const welfareCell = isMissingWelfare
+      ? `<span class="badge badge--same">待填</span>`
+      : escHtml(row.current_batch);
     tr.innerHTML = `
       <td class="col-check">
         <input type="checkbox" class="row-checkbox" value="${escapedName}" data-unchanged="${row.no_change ? 'true' : 'false'}" data-last-updated="${row.last_updated || ''}" onchange="updateSelectAllState()" />
       </td>
       <td>
         <div class="name-cell">
-          <button class="name-link" onclick="openDetail('${encodeURIComponent(row.name)}', '${escapedName}')">${row.name}</button>
+          <button class="name-link" onclick="openDetail('${encodeURIComponent(row.name)}', '${escapedName}')">${escHtml(row.name)}</button>
+          ${outBadge}
           <button class="icon-btn" title="复制名字" onclick="copyText('${escapedName}')">
             <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
           </button>
         </div>
       </td>
-      <td>${row.current_batch || '-'}</td>
+      <td>${welfareCell}</td>
       <td>${row.previous_batch || '-'}</td>
       <td>${renderStatus(row)}</td>
       <td>${streakDisplay}</td>
@@ -1090,8 +1222,8 @@ async function deleteBatchRecord(id) {
 }
 
 /* === Add Modal === */
-function openAdd() {
-  document.getElementById('addName').value = '';
+function openAdd(prefillName) {
+  document.getElementById('addName').value = typeof prefillName === 'string' ? prefillName : '';
   document.getElementById('addOCRText').value = '';
   addModal.classList.add('open');
 }
@@ -1139,13 +1271,21 @@ async function loadBatchCounts() {
   try {
     const json = await apiJSON('/api/records/batch-counts');
     if (json.code !== 0) return;
-    const sel = document.getElementById('batchCountSelect');
-    const prev = sel.value;
-    sel.innerHTML = '<option value="">选择批次...</option>';
-    (json.data.items || []).forEach(id => {
-      sel.innerHTML += `<option value="${id}">${formatBatchID(id)}</option>`;
+    const items = json.data.items || [];
+    ['batchCountSelect', 'tplBatchSelect'].forEach(selId => {
+      const sel = document.getElementById(selId);
+      if (!sel) return;
+      const prev = sel.value;
+      sel.innerHTML = '<option value="">选择批次...</option>';
+      items.forEach(id => {
+        sel.innerHTML += `<option value="${id}">${formatBatchID(id)}</option>`;
+      });
+      if (prev && items.includes(prev)) {
+        sel.value = prev;
+      } else if (selId === 'tplBatchSelect' && items.length > 0) {
+        sel.value = items[0];
+      }
     });
-    if (prev) sel.value = prev;
   } catch (_) {}
 }
 
@@ -1214,7 +1354,14 @@ document.getElementById('btnCapture').onclick = async () => {
     previewEl.src = '/api/image?path=' + encodeURIComponent(json.data.image_url);
     previewEl.classList.add('has-src');
   }
+  if (json.data.health) {
+    healthExpanded = !!json.data.health.needs_attention;
+    renderHealthBar(json.data.health);
+  } else {
+    await loadHealth();
+  }
   await loadLogs();
+  await loadBatchCounts();
   await loadPeople();
 };
 
@@ -1244,7 +1391,14 @@ document.getElementById('btnUpload').onclick = async () => {
     setStatus(`上传识别成功：${json.data.name}，count=${json.data.count}`);
     previewEl.src = URL.createObjectURL(fileInput.files[0]);
     previewEl.classList.add('has-src');
+    if (json.data.health) {
+      healthExpanded = !!json.data.health.needs_attention;
+      renderHealthBar(json.data.health);
+    } else {
+      await loadHealth();
+    }
     await loadLogs();
+    await loadBatchCounts();
     await loadPeople();
   } catch (e) {
     setStatus('上传失败：' + e.message, 'error');
@@ -1256,7 +1410,7 @@ document.getElementById('btnFilter').onclick = loadPeople;
 document.getElementById('btnSelectUnchanged').onclick = selectUnchanged;
 document.getElementById('btnCopySelected').onclick = copySelected;
 document.getElementById('btnRefreshLogs').onclick = loadLogs;
-document.getElementById('btnManualAdd').onclick = openAdd;
+document.getElementById('btnManualAdd').onclick = () => openAdd('');
 document.getElementById('btnVerifyBatch').onclick = verifyBatch;
 document.getElementById('btnClearBatch').onclick = clearBatch;
 document.getElementById('btnResetAll').onclick = resetAllCounts;
@@ -1337,20 +1491,14 @@ document.getElementById('btnAddLeave').onclick = async () => {
 loadLeaves();
 
 /* === Push === */
-document.getElementById('pushURL').value = localStorage.getItem('pushURL') || '';
+// 推送地址和 QQ 群号由后端写死并注入，页面只读展示；localStorage 只保存可选的 API Key。
 document.getElementById('pushAPIKey').value = localStorage.getItem('pushAPIKey') || '';
-
-// 填写即保存，无需点击推送按钮
-['pushURL', 'pushAPIKey', 'notifyGroupID'].forEach(id => {
-  document.getElementById(id).addEventListener('input', e => {
-    localStorage.setItem(id, e.target.value.trim());
-  });
+document.getElementById('pushAPIKey').addEventListener('input', e => {
+  localStorage.setItem('pushAPIKey', e.target.value.trim());
 });
 
 document.getElementById('btnPush').onclick = async () => {
-  const url = document.getElementById('pushURL').value.trim();
   const apiKey = document.getElementById('pushAPIKey').value.trim();
-  localStorage.setItem('pushURL', url);
   localStorage.setItem('pushAPIKey', apiKey);
 
   setStatus('推送中...', 'busy');
@@ -1358,7 +1506,7 @@ document.getElementById('btnPush').onclick = async () => {
   try {
     const json = await apiJSON('/api/push', {
       method: 'POST',
-      body: JSON.stringify({ url, api_key: apiKey })
+      body: JSON.stringify({ api_key: apiKey })
     });
     if (json.code !== 0) {
       setStatus('推送失败', 'error');
@@ -1373,27 +1521,17 @@ document.getElementById('btnPush').onclick = async () => {
   }
 };
 
-document.getElementById('notifyGroupID').value = localStorage.getItem('notifyGroupID') || '';
-
-document.getElementById('btnNotifyQQ').onclick = async () => {
-  const url = document.getElementById('pushURL').value.trim();
+async function notifyQQ(groupInputID) {
   const apiKey = document.getElementById('pushAPIKey').value.trim();
-  const groupRaw = document.getElementById('notifyGroupID').value.trim();
-  if (!/^\d+$/.test(groupRaw) || Number(groupRaw) <= 0) {
-    setStatus('群号必须为正整数', 'error');
-    document.getElementById('pushStatus').textContent = '群号必须为正整数';
-    return;
-  }
-  localStorage.setItem('pushURL', url);
   localStorage.setItem('pushAPIKey', apiKey);
-  localStorage.setItem('notifyGroupID', groupRaw);
+  const groupID = Number(document.getElementById(groupInputID).value.trim());
 
   setStatus('推送群消息中...', 'busy');
   document.getElementById('pushStatus').textContent = '同步数据并推送群消息...';
   try {
     const json = await apiJSON('/api/notify', {
       method: 'POST',
-      body: JSON.stringify({ url, api_key: apiKey, group_id: Number(groupRaw) })
+      body: JSON.stringify({ api_key: apiKey, group_id: groupID })
     });
     if (json.code !== 0) {
       setStatus('群消息推送失败', 'error');
@@ -1401,12 +1539,16 @@ document.getElementById('btnNotifyQQ').onclick = async () => {
       return;
     }
     setStatus('群消息推送成功');
-    document.getElementById('pushStatus').textContent = `已推送到群 ${groupRaw}（未变化 ${json.data.unchanged} 人）`;
+    const sentGroup = json.data && json.data.group_id ? json.data.group_id : groupID;
+    document.getElementById('pushStatus').textContent = `已推送到群 ${sentGroup}（未变化 ${json.data.unchanged} 人）`;
   } catch (e) {
     setStatus('群消息推送失败', 'error');
     document.getElementById('pushStatus').textContent = '群消息推送失败: ' + e.message;
   }
-};
+}
+
+document.getElementById('btnNotifyQQ').onclick = () => notifyQQ('notifyGroupID');
+document.getElementById('btnNotifyQQ2').onclick = () => notifyQQ('notifyGroupID2');
 
 /* === Gallery === */
 let galleryData = { dates: [], images: {} };
@@ -1722,10 +1864,308 @@ document.getElementById('btnSaveOcrConfig').onclick = async () => {
   }
 };
 
+/* === Baseline Template & Health Bar === */
+const tplMemberModal = document.getElementById('templateMemberModal');
+
+async function loadTemplate() {
+  try {
+    const json = await apiJSON('/api/template');
+    if (json.code !== 0) return;
+    const tpl = json.data || {};
+    const members = tpl.members || [];
+    templateState.active = members.length > 0;
+    templateState.sourceBatchId = tpl.source_batch_id || '';
+    templateState.members = members;
+    templateState.nameSet = new Set(members.map(m => m.canonical_name));
+
+    const badge = document.getElementById('tplStatusBadge');
+    const hint = document.getElementById('tplSourceHint');
+    if (templateState.active) {
+      badge.className = 'badge badge--ok';
+      badge.textContent = `已启用 · ${members.length} 人`;
+      hint.textContent = templateState.sourceBatchId ? `来源批次：${formatBatchID(templateState.sourceBatchId)}` : '手动维护';
+    } else {
+      badge.className = 'badge badge--first';
+      badge.textContent = '未设置';
+      hint.textContent = '';
+    }
+    renderTemplateTable();
+  } catch (_) {}
+}
+
+function renderTemplateTable() {
+  const tbodyEl = document.getElementById('tplTableBody');
+  if (!tbodyEl) return;
+  const kw = (document.getElementById('tplSearch')?.value || '').trim().toLowerCase();
+  const list = templateState.members.filter(m => {
+    if (!kw) return true;
+    if ((m.canonical_name || '').toLowerCase().includes(kw)) return true;
+    return (m.aliases || []).some(a => a.toLowerCase().includes(kw));
+  });
+  if (!list.length) {
+    tbodyEl.innerHTML = `<tr><td colspan="4" class="empty-state">${templateState.active ? '没有匹配的模板成员' : '暂未设置基准模板，可选择批次一键生成'}</td></tr>`;
+    return;
+  }
+  tbodyEl.innerHTML = list.map(m => {
+    const cropHtml = m.crop_file
+      ? `<img class="tpl-crop" src="/api/template/crop/${encodeURIComponent(m.crop_file)}" alt="${escAttr(m.canonical_name)}" loading="lazy" />`
+      : '<span class="text-muted">无截图</span>';
+    const aliasText = (m.aliases && m.aliases.length) ? escHtml(m.aliases.join('、')) : '<span class="text-muted">-</span>';
+    return `
+      <tr>
+        <td>${cropHtml}</td>
+        <td><strong>${escHtml(m.canonical_name)}</strong></td>
+        <td class="tpl-aliases">${aliasText}</td>
+        <td>
+          <div class="row-actions">
+            <button class="btn btn-secondary btn-sm" onclick="openEditTplMember('${escAttr(m.id)}')">编辑</button>
+            <button class="btn btn-danger btn-sm" onclick="deleteTplMember('${escAttr(m.id)}', '${escAttr(m.canonical_name)}')">删除</button>
+          </div>
+        </td>
+      </tr>
+    `;
+  }).join('');
+}
+
+async function loadHealth() {
+  try {
+    const json = await apiJSON('/api/ocr/health');
+    if (json.code !== 0) return;
+    renderHealthBar(json.data);
+  } catch (_) {}
+}
+
+function renderHealthBar(h) {
+  latestHealth = h;
+  const el = document.getElementById('healthBar');
+  if (!el) return;
+  if (!h || (!h.template_active && !h.needs_attention)) {
+    el.classList.add('hidden');
+    el.innerHTML = '';
+    return;
+  }
+  el.classList.remove('hidden');
+  el.classList.toggle('has-issues', !!h.needs_attention);
+
+  const outList = h.out_of_template || [];
+  const missList = h.missing_members || [];
+  const emptyList = h.empty_welfare || [];
+  const dupList = h.duplicates_removed || [];
+  const warnList = h.warnings || [];
+
+  const pills = [];
+  if (h.template_active) {
+    const hitBadge = (missList.length === 0 && outList.length === 0) ? 'badge--ok' : 'badge--diff';
+    pills.push(`<span class="badge ${hitBadge}">模板命中 ${h.matched_count}/${h.template_total}</span>`);
+    pills.push(`<span class="badge ${outList.length ? 'badge--warn' : 'badge--first'}">模板外 ${outList.length}</span>`);
+    pills.push(`<span class="badge ${missList.length ? 'badge--same' : 'badge--first'}">漏扫 ${missList.length}</span>`);
+  }
+  pills.push(`<span class="badge ${emptyList.length ? 'badge--same' : 'badge--first'}">待填数字 ${emptyList.length}</span>`);
+  if (h.retried_capture) {
+    pills.push('<span class="badge badge--diff">已自动重截择优</span>');
+  }
+  if (h.rescan_fixes > 0) {
+    pills.push(`<span class="badge badge--ok">局部重扫修复 ${h.rescan_fixes}</span>`);
+  }
+  if (dupList.length > 0) {
+    pills.push(`<span class="badge badge--warn">去重 ${dupList.length}</span>`);
+  }
+
+  let detailsHtml = '';
+  const hasDetail = outList.length || missList.length || emptyList.length || dupList.length || warnList.length;
+  if (hasDetail && healthExpanded) {
+    const sections = [];
+    if (outList.length) {
+      sections.push(`
+        <div>
+          <div class="health-group-title">模板外成员（已入库，请确认是新人还是误读）</div>
+          <div class="health-chips">
+            ${outList.map(n => `
+              <span class="health-chip">
+                <span>${escHtml(n)}</span>
+                <button class="btn btn-soft btn-xs" onclick="quickAddToTemplate('${escAttr(n)}', '${escAttr(h.batch_id || '')}')">加入模板</button>
+                <button class="btn btn-ghost btn-xs" onclick="openDetail('${encodeURIComponent(n)}', '${escAttr(n)}')">查看</button>
+              </span>
+            `).join('')}
+          </div>
+        </div>
+      `);
+    }
+    if (missList.length) {
+      sections.push(`
+        <div>
+          <div class="health-group-title">模板漏扫成员（本批未出现）</div>
+          <div class="health-chips">
+            ${missList.map(n => `
+              <span class="health-chip">
+                <span>${escHtml(n)}</span>
+                <button class="btn btn-secondary btn-xs" onclick="openAdd('${escAttr(n)}')">补录</button>
+              </span>
+            `).join('')}
+          </div>
+        </div>
+      `);
+    }
+    if (emptyList.length) {
+      sections.push(`
+        <div>
+          <div class="health-group-title">待填数字（未读到或与上批次矛盾已清空）</div>
+          <div class="health-chips">
+            ${emptyList.map(n => `
+              <span class="health-chip">
+                <span>${escHtml(n)}</span>
+                <button class="btn btn-ghost btn-xs" onclick="openDetail('${encodeURIComponent(n)}', '${escAttr(n)}')">去填写</button>
+              </span>
+            `).join('')}
+          </div>
+        </div>
+      `);
+    }
+    if (dupList.length) {
+      sections.push(`<div class="text-hint">同批去重：${escHtml(dupList.join('、'))}</div>`);
+    }
+    if (warnList.length) {
+      sections.push(`<div class="text-hint">${warnList.map(w => escHtml(w)).join('<br/>')}</div>`);
+    }
+    detailsHtml = `<div class="health-details">${sections.join('')}</div>`;
+  }
+
+  const toggleBtn = hasDetail
+    ? `<button class="btn btn-ghost btn-sm" onclick="toggleHealthDetails()">${healthExpanded ? '收起详情' : '展开详情'}</button>`
+    : '';
+
+  el.innerHTML = `
+    <div class="health-head">
+      <div class="health-pills">${pills.join('')}</div>
+      <div class="row-actions">
+        ${h.batch_id ? `<span class="text-hint">${formatBatchID(h.batch_id)}</span>` : ''}
+        ${toggleBtn}
+      </div>
+    </div>
+    ${detailsHtml}
+  `;
+}
+
+function toggleHealthDetails() {
+  healthExpanded = !healthExpanded;
+  renderHealthBar(latestHealth);
+}
+
+async function quickAddToTemplate(name, batchId) {
+  const fromBatch = batchId || (latestHealth && latestHealth.batch_id) || '';
+  const json = await apiJSON('/api/template/members', {
+    method: 'POST',
+    body: JSON.stringify({ canonical_name: name, from_batch_id: fromBatch })
+  });
+  if (json.code !== 0) { setStatus(json.msg, 'error'); return; }
+  setStatus(`已将 ${name} 加入基准模板`);
+  await loadTemplate();
+  await loadPeople();
+}
+
+function openAddTplMember() {
+  document.getElementById('tplModalTitle').textContent = '新增模板成员';
+  document.getElementById('tplMemberId').value = '';
+  document.getElementById('tplMemberName').value = '';
+  document.getElementById('tplMemberAliases').value = '';
+  document.getElementById('tplEditOptions').classList.add('hidden');
+  tplMemberModal.classList.add('open');
+}
+
+function openEditTplMember(id) {
+  const m = templateState.members.find(x => x.id === id);
+  if (!m) return;
+  document.getElementById('tplModalTitle').textContent = '编辑模板成员';
+  document.getElementById('tplMemberId').value = m.id;
+  document.getElementById('tplMemberName').value = m.canonical_name || '';
+  document.getElementById('tplMemberAliases').value = (m.aliases || []).join(', ');
+  document.getElementById('tplSyncRecords').checked = true;
+  document.getElementById('tplKeepOldAlias').checked = true;
+  document.getElementById('tplEditOptions').classList.remove('hidden');
+  tplMemberModal.classList.add('open');
+}
+
+function closeTplModal() { tplMemberModal.classList.remove('open'); }
+
+async function saveTplMember() {
+  const id = document.getElementById('tplMemberId').value.trim();
+  const canonical_name = document.getElementById('tplMemberName').value.trim();
+  const aliasesRaw = document.getElementById('tplMemberAliases').value;
+  const aliases = aliasesRaw.split(/[,，\n\r]+/).map(s => s.trim()).filter(Boolean);
+  if (!canonical_name) { setStatus('标准角色名不能为空', 'error'); return; }
+
+  if (!id) {
+    const json = await apiJSON('/api/template/members', {
+      method: 'POST',
+      body: JSON.stringify({ canonical_name, aliases })
+    });
+    if (json.code !== 0) { setStatus(json.msg, 'error'); return; }
+    closeTplModal();
+    setStatus(`已新增模板成员：${canonical_name}`);
+    await loadTemplate();
+    await loadPeople();
+    return;
+  }
+
+  const sync_records = document.getElementById('tplSyncRecords').checked;
+  const keep_old_as_alias = document.getElementById('tplKeepOldAlias').checked;
+  const json = await apiJSON(`/api/template/members/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: JSON.stringify({ canonical_name, aliases, sync_records, keep_old_as_alias })
+  });
+  if (json.code !== 0) { setStatus(json.msg, 'error'); return; }
+  closeTplModal();
+  const renamed = json.data && json.data.renamed_records ? `（已同步更新 ${json.data.renamed_records} 条历史记录）` : '';
+  setStatus(`模板成员已更新：${canonical_name}${renamed}`);
+  await loadTemplate();
+  await loadPeople();
+}
+
+async function deleteTplMember(id, name) {
+  if (!confirm(`确认从基准模板中删除成员「${name}」吗？`)) return;
+  const json = await apiJSON(`/api/template/members/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  if (json.code !== 0) { setStatus(json.msg, 'error'); return; }
+  setStatus(`已从模板删除：${name}`);
+  await loadTemplate();
+  await loadPeople();
+}
+
+document.getElementById('btnSetTplFromBatch').onclick = async () => {
+  const batchId = document.getElementById('tplBatchSelect').value;
+  if (!batchId) { setStatus('请先选择作为模板的批次', 'error'); return; }
+  if (templateState.active && !confirm(`确认用批次 ${formatBatchID(batchId)} 覆盖当前基准模板吗？`)) return;
+  const json = await apiJSON('/api/template/from-batch', {
+    method: 'POST',
+    body: JSON.stringify({ batch_id: batchId })
+  });
+  if (json.code !== 0) { setStatus(json.msg, 'error'); return; }
+  const cnt = (json.data && json.data.members && json.data.members.length) || 0;
+  setStatus(`已从批次 ${formatBatchID(batchId)} 设为基准模板（共 ${cnt} 人）`);
+  document.querySelector('#section-template .panel')?.classList.add('open');
+  await loadTemplate();
+  await loadPeople();
+};
+
+document.getElementById('btnTplAddMember').onclick = openAddTplMember;
+document.getElementById('btnCloseTplModal').onclick = closeTplModal;
+tplMemberModal.addEventListener('click', e => { if (e.target === tplMemberModal) closeTplModal(); });
+document.getElementById('btnSaveTplMember').onclick = saveTplMember;
+document.getElementById('tplSearch').addEventListener('input', renderTemplateTable);
+document.getElementById('btnTplClear').onclick = async () => {
+  if (!templateState.active) { setStatus('当前未设置模板'); return; }
+  if (!confirm('确认清空当前基准模板吗？清空后识别将退回历史花名册匹配。')) return;
+  const json = await apiJSON('/api/template', { method: 'DELETE' });
+  if (json.code !== 0) { setStatus(json.msg, 'error'); return; }
+  setStatus('基准模板已清空');
+  await loadTemplate();
+  await loadPeople();
+};
+
 /* === Init === */
 startLogPolling();
 loadLogs();
-loadPeople();
+loadTemplate().then(() => loadPeople());
+loadHealth();
 loadBatchCounts();
 loadGallery();
 initOcrEngine();

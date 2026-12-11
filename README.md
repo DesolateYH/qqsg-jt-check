@@ -34,9 +34,9 @@ go run .
 | `NAPCAT_URL` | napcat 的 OneBot11 HTTP 地址，不设置则禁用群推送 | `http://127.0.0.1:3000` |
 | `NAPCAT_TOKEN` | napcat access token，无则留空 | |
 
-接口：`POST /api/notify`，Body `{"group_id": 123456789}`，鉴权同 `/api/push`（`X-API-Key`）。
+远程服务端接口：`POST /api/notify`，Body `{"group_id": 333833515, "skip_channel_notice": false}`，鉴权同 `/api/push`（`X-API-Key`）。`skip_channel_notice` 为 `true` 时消息保留未变化名单和次数不足段，但去掉末尾「【军团频道通知】」的 `/C20` 频道点名。
 
-本地页面用法：在"数据推送"面板填写 QQ 群号，点击"推送到QQ群"。推送地址留空时使用代码内置的 `http://example.com:1234`（API Key 为空，见 `internal/webapp/pusher.go` 的 `defaultRemoteURL`），填写则以填写的为准。本地会先同步数据到远程服务端，再由服务端组装消息并经 napcat 发送，保证群消息基于最新数据。
+本地页面用法：推送地址和两个 QQ 群号已写死在代码中——地址见 `internal/webapp/pusher.go` 的 `defaultRemoteURL`（`http://example.com:1234`）；群号见 `internal/webapp/notify.go`：群 1 为 `defaultNotifyGroupID`（`333833515`，完整消息），群 2 为 `secondNotifyGroupID`（`957922968`，去掉频道通知段）。页面只读展示这两个群号，各配一个推送按钮，点哪个群就只发哪个群；本地 `/api/notify` 只接受这两个群号，拒绝其他值。推送时本地会先同步一次数据到远程服务端，再由服务端组装消息并经 napcat 发送，保证群消息基于最新数据。
 
 #### 次数不足名单
 

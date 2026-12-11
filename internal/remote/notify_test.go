@@ -484,6 +484,32 @@ func TestBuildNotifyMessageLowCountSection(t *testing.T) {
 	}
 }
 
+func TestBuildNotifyMessageWithoutChannelNotice(t *testing.T) {
+	now := time.Date(2026, 8, 27, 21, 30, 0, 0, time.UTC)
+	msg := buildNotifyMessageWithoutChannelNotice(now, notifyReport{
+		BatchID:   "202608271",
+		Unchanged: []unchangedPerson{{Name: "张三", Count: "12", Streak: 3, MonthCount: 5}},
+		Expected:  4,
+		LowCount: []lowCountPerson{
+			{Name: "李四", Today: 1},
+			{Name: "王五", Today: 2},
+		},
+	})
+	want := "【浪漫团福利检查】2026-08-27 21:30\n" +
+		"最新批次：202608271\n" +
+		"未变化（1 人）：\n" +
+		"张三（当前次数 12，连续 3 天未做福利，本月第 5 次）\n" +
+		"\n次数不足（2 人，今日应 4 次）：\n" +
+		"李四（今日 1 次）\n" +
+		"王五（今日 2 次）"
+	if msg != want {
+		t.Fatalf("msg =\n%s\nwant\n%s", msg, want)
+	}
+	if strings.Contains(msg, "【军团频道通知】") || strings.Contains(msg, "/C20") {
+		t.Fatalf("brief message should not contain channel notice, got:\n%s", msg)
+	}
+}
+
 func TestBuildNotifyMessageLowCountLeaveSuffix(t *testing.T) {
 	now := time.Date(2026, 8, 27, 21, 30, 0, 0, time.UTC)
 	msg := buildNotifyMessage(now, notifyReport{
@@ -692,7 +718,7 @@ func TestHandleNotifySendsToNapcat(t *testing.T) {
 		t.Fatalf("napcat group_id = %d, want 123456", sent.GroupID)
 	}
 	text := sent.Message[0].Data["text"]
-	for _, want := range []string{"【浪漫团福利检查】", "最新批次：202607181", "未变化（1 人）", "张三（当前次数 3，连续 1 天未做福利，本月第 1 次）"} {
+	for _, want := range []string{"【浪漫团福利检查】", "最新批次：202607181", "未变化（1 人）", "张三（当前次数 3，连续 1 天未做福利，本月第 1 次）", "【军团频道通知】", "/C20"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("message %q should contain %q", text, want)
 		}
@@ -708,6 +734,49 @@ func TestHandleNotifySendsToNapcat(t *testing.T) {
 	}
 	if resp.Code != 0 || resp.Data.Unchanged != 1 {
 		t.Fatalf("resp = %s", w.Body.String())
+	}
+}
+
+// skip_channel_notice=true 时，群消息保留名单和次数不足段，但不发 /C20 频道点名。
+func TestHandleNotifySkipsChannelNotice(t *testing.T) {
+	var gotBody []byte
+	napcatSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotBody, _ = io.ReadAll(r.Body)
+		_, _ = w.Write([]byte(`{"status":"ok","retcode":0}`))
+	}))
+	defer napcatSrv.Close()
+
+	t2 := time.Date(2026, 7, 17, 11, 0, 0, 0, time.UTC)
+	t3 := time.Date(2026, 7, 18, 10, 0, 0, 0, time.UTC)
+	r := newNotifyEngine(t, napcatSrv.URL, []model.Record{
+		rec("张三", "3", "202607172", t2),
+		rec("张三", "3", "202607181", t3),
+	})
+
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/notify", strings.NewReader(`{"group_id":123456,"skip_channel_notice":true}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+	}
+	var sent struct {
+		Message []struct {
+			Data map[string]string `json:"data"`
+		} `json:"message"`
+	}
+	if err := json.Unmarshal(gotBody, &sent); err != nil {
+		t.Fatalf("unmarshal napcat body: %v", err)
+	}
+	text := sent.Message[0].Data["text"]
+	for _, want := range []string{"【浪漫团福利检查】", "最新批次：202607181", "未变化（1 人）"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("message %q should contain %q", text, want)
+		}
+	}
+	if strings.Contains(text, "【军团频道通知】") || strings.Contains(text, "/C20") {
+		t.Fatalf("message should skip channel notice, got:\n%s", text)
 	}
 }
 

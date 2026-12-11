@@ -260,10 +260,23 @@ func dailyBaseline(deltas []int) int {
 // maxNotifyRunes caps the message body; QQ rejects overly long messages.
 const maxNotifyRunes = 4000
 
-// buildNotifyMessage renders the group message for the given time, latest
-// batch and unchanged people (already sorted). Truncates past maxNotifyRunes,
-// appending the total count.
+// buildNotifyMessage renders the full group message, including the /C20
+// channel notice.
 func buildNotifyMessage(now time.Time, report notifyReport) string {
+	return buildNotifyMessageWithOptions(now, report, true)
+}
+
+// buildNotifyMessageWithoutChannelNotice renders the same message minus the
+// trailing 【军团频道通知】 section.
+func buildNotifyMessageWithoutChannelNotice(now time.Time, report notifyReport) string {
+	return buildNotifyMessageWithOptions(now, report, false)
+}
+
+// buildNotifyMessageWithOptions renders the group message for the given time,
+// latest batch and unchanged people (already sorted). Truncates past
+// maxNotifyRunes, appending the total count. includeChannelNotice controls
+// whether the trailing /C20 channel-notice section is appended.
+func buildNotifyMessageWithOptions(now time.Time, report notifyReport, includeChannelNotice bool) string {
 	batchID, people := report.BatchID, report.Unchanged
 	var b strings.Builder
 	fmt.Fprintf(&b, "【浪漫团福利检查】%s\n", now.Format("2006-01-02 15:04"))
@@ -320,7 +333,7 @@ func buildNotifyMessage(now time.Time, report notifyReport) string {
 
 	// The channel notice only ever names unchanged people, so it stays tied to
 	// that roster being non-empty.
-	if len(people) > 0 {
+	if includeChannelNotice && len(people) > 0 {
 		b.WriteString("\n\n【军团频道通知】")
 		for _, seg := range buildChannelNotice(people) {
 			b.WriteString("\n" + seg)
