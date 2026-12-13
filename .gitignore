@@ -26,10 +26,21 @@ __pycache__/
 # Trae
 .trae/
 
+# Node
+node_modules/
+
 # Data
 data/uploads/
 data/screenshots/
 data/settings.json
+data/records.json
+data/records.json.bak-*
+data/corrections.jsonl
+data/ocr_capture/
+data/batch_verified.json
+data/roster_template.json
+data/roster_template/
+data/latest_health.json
 
 # Git worktrees
 .worktrees/
